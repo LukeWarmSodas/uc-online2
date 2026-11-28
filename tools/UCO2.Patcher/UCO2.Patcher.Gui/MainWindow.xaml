@@ -209,6 +209,10 @@
                                                     <TextBlock Text="REQUIRED" Foreground="{StaticResource WarnBrush}" FontSize="10" FontWeight="Bold" />
                                                 </Border>
                                             </Grid>
+                                            <ToggleButton x:Name="PhotonKeepGameAppCheck" Style="{StaticResource OptionToggle}" Margin="0,0,0,10"
+                                                          Content="Use the game's own Photon app &#x2014; anonymous login, no redirect (no AppIds needed)"
+                                                          ToolTip="[Realtime] KeepGameApp — only works if the game's Photon app accepts anonymous players. If it requires Steam or custom auth, the login is rejected (the log shows it) and you need your own AppIds instead."
+                                                          Click="BackendCheck_Toggled" />
                                             <Grid>
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="160" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                                 <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>

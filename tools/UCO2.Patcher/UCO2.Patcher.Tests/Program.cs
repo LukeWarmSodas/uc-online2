@@ -30,6 +30,7 @@ internal static class Program
             TestEosPlanning(root);
             TestSettingsFlagsAndManualDlc(root);
             TestEosNoPresenceConfig(root);
+            TestPhotonKeepGameAppConfig(root);
             TestPhotonVerboseConfig(root);
             TestAdvancedAndProxyConfig(root);
             await TestSelfUpdateLayout(root);
@@ -208,6 +209,28 @@ internal static class Program
         };
         True(!ConfigBuilder.Build(game, off).Contains("NoPresence"),
             "NoPresence absent when the flag is off");
+        passed++;
+    }
+
+    // [Realtime] KeepGameApp: game's own Photon app, anonymous -- no AppIds written or required.
+    private static void TestPhotonKeepGameAppConfig(string root)
+    {
+        GameScanResult game = FakeGame(root);
+        var keep = new PatchOptions
+        {
+            OriginalAppId = 123, InstallOverlayProxy = false, InstallPhoton = true,
+            PhotonKeepGameApp = true, PhotonRealtimeAppId = "rt",
+        };
+        string cfg = ConfigBuilder.Build(game, keep);
+        True(cfg.Contains("[Realtime]") && cfg.Contains("KeepGameApp=1"), "Photon KeepGameApp written under [Realtime]");
+        True(!cfg.Contains("PhotonAppIdRealtime") && !cfg.Contains("ForcedAuthType"),
+            "Photon KeepGameApp writes no AppId or forced Custom auth");
+        keep.PhotonRealtimeAppId = "";
+        True(!BackendSettingsValidator.FindMissing(game, keep).Any(m => m.Backend == "Photon"),
+            "Photon KeepGameApp requires no AppIds");
+        keep.PhotonKeepGameApp = false;
+        True(BackendSettingsValidator.FindMissing(game, keep).Any(m => m.Backend == "Photon"),
+            "Without KeepGameApp the Realtime AppId is still required");
         passed++;
     }
 

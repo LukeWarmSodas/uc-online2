@@ -118,6 +118,15 @@ static const char* GetIniPath()
 // ============================================================
 static bool g_PhotonVerbose = false;
 
+// KeepGameApp=1 ([Realtime] / [PUN] / [Fusion]): stay on the game's OWN Photon app and
+// connect anonymously -- no AppId swap, auth type forced to None (255), no worker auth
+// params. Wins over any AppIds in the ini (same rule as [EOS]/[PlayFab] KeepGame*).
+// Only gets in when the game's app allows anonymous clients (no auth provider, or the
+// dashboard's "allow anonymous" ticked); a publisher app requiring Steam/custom auth
+// rejects it server-side, and the failed auth shows in the response log.
+static bool g_PhotonKeepGameApp = false;
+static const unsigned int kAuthTypeNone = 255;   // Photon CustomAuthenticationType.None
+
 static const char* PhotonOpName(uint8_t op)
 {
     switch (op) {
@@ -670,7 +679,12 @@ static void ReadIni(const char* ini)
     GetPrivateProfileStringA("Realtime", "ForcedAuthType", "", buf, sizeof(buf), ini);
     if (!buf[0]) GetPrivateProfileStringA("PUN", "ForcedAuthType", "0", buf, sizeof(buf), ini);
     g_ForcedAuthType = (unsigned int)strtoul(buf, nullptr, 10);
-    if (g_AppIdPatchEnabled)
+    if (g_PhotonKeepGameApp) {
+        g_AppIdPatchEnabled = g_VoiceAppIdEnabled = false;
+        g_ForcedAuthType = kAuthTypeNone;
+        LOG("[Realtime] IL2CPP: KeepGameApp -- game's own AppIds, anonymous auth (None)");
+    }
+    else if (g_AppIdPatchEnabled)
         LOG("[Realtime] IL2CPP: Realtime AppId=%s Voice=%s AuthType=%u",
             g_AppIdUtf8, g_VoiceAppIdUtf8[0] ? g_VoiceAppIdUtf8 : "(none)", g_ForcedAuthType);
 }
@@ -947,7 +961,12 @@ static void ReadIni(const char* ini)
     GetPrivateProfileStringA("Realtime", "ForcedAuthType", "", buf, sizeof(buf), ini);
     if (!buf[0]) GetPrivateProfileStringA("PUN", "ForcedAuthType", "0", buf, sizeof(buf), ini);
     g_ForcedAuthType = (unsigned int)strtoul(buf, nullptr, 10);
-    if (g_AppIdPatchEnabled)
+    if (g_PhotonKeepGameApp) {
+        g_AppIdPatchEnabled = g_VoiceAppIdEnabled = false;
+        g_ForcedAuthType = kAuthTypeNone;
+        LOG("[Realtime/Mono] KeepGameApp -- game's own AppIds, anonymous auth (None)");
+    }
+    else if (g_AppIdPatchEnabled)
         LOG("[Realtime/Mono] Realtime AppId=%s Voice=%s AuthType=%u",
             g_AppIdUtf8, g_VoiceAppIdUtf8[0] ? g_VoiceAppIdUtf8 : "(none)", g_ForcedAuthType);
 }
@@ -1054,7 +1073,12 @@ static void ReadIni(const char* ini)
     char buf[8] = {};
     GetPrivateProfileStringA("Fusion", "ForcedAuthType", "0", buf, sizeof(buf), ini);
     g_ForcedAuthType = (unsigned int)strtoul(buf, nullptr, 10);
-    if (g_AppIdPatchEnabled)
+    if (g_PhotonKeepGameApp) {
+        g_AppIdPatchEnabled = false;
+        g_ForcedAuthType = kAuthTypeNone;
+        LOG("[Fusion] KeepGameApp -- game's own AppId, anonymous auth (None)");
+    }
+    else if (g_AppIdPatchEnabled)
         LOG("[Fusion] AppId=%s AuthType=%u", g_AppIdUtf8, g_ForcedAuthType);
 }
 } // namespace ModFusion
@@ -1122,6 +1146,12 @@ extern "C" __declspec(dllexport) int __cdecl UCO_PluginInit(const UCO_PluginCont
         if (!verbose[0]) GetPrivateProfileStringA("Fusion", "VerboseLog", "", verbose, sizeof(verbose), ini);
         g_PhotonVerbose = !strcmp(verbose, "1") || !_stricmp(verbose, "true") ||
                           !_stricmp(verbose, "yes") || !_stricmp(verbose, "on");
+        char keep[8] = {};
+        GetPrivateProfileStringA("Realtime", "KeepGameApp", "", keep, sizeof(keep), ini);
+        if (!keep[0]) GetPrivateProfileStringA("PUN", "KeepGameApp", "", keep, sizeof(keep), ini);
+        if (!keep[0]) GetPrivateProfileStringA("Fusion", "KeepGameApp", "", keep, sizeof(keep), ini);
+        g_PhotonKeepGameApp = !strcmp(keep, "1") || !_stricmp(keep, "true") ||
+                              !_stricmp(keep, "yes") || !_stricmp(keep, "on");
         ModRealtimeIL2CPP::ReadIni(ini);
         ModRealtimeMono::ReadIni(ini);
         ModFusion::ReadIni(ini);
@@ -1133,7 +1163,8 @@ extern "C" __declspec(dllexport) int __cdecl UCO_PluginInit(const UCO_PluginCont
 
     // Feed the player's display name into Photon custom-auth params[216].
     // Default: real Steam persona (proxied through). Override: [Realtime] Nickname=.
-    BuildLoginAuthParam(ctx->pSteamFriends, nickOverride);
+    // (Not with KeepGameApp: those params are for our worker, and the game's app gets None.)
+    if (!g_PhotonKeepGameApp) BuildLoginAuthParam(ctx->pSteamFriends, nickOverride);
 
     if (MH_Initialize() != MH_OK)
         LOG("[Universal] MH_Initialize non-OK (already inited?)");

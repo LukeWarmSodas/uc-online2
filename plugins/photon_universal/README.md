@@ -132,6 +132,17 @@ ForcedAuthType=0
 
 The `[Realtime]` section is also accepted under the legacy name `[PUN]`, so inis written by older tooling keep working.
 
+### Staying on the game's own Photon app (`KeepGameApp`)
+
+```ini
+[Realtime]        ; or [Fusion]
+KeepGameApp=1
+```
+
+This keeps the game's own AppIds (Realtime, Voice, Fusion), forces auth type `None` (255) and sends none of the worker's login params. You get the game's real rooms and players without your own apps or their CCU quota. It overrides any AppIds in the section, the same rule as `[EOS]`/`[PlayFab]` KeepGame*. The patcher's **Use the game's own Photon app** toggle sets it.
+
+It only gets in when the game's Photon app accepts **anonymous** clients, meaning no auth provider is configured or the dashboard's "allow anonymous clients" option is on. If the publisher's app requires Steam or custom auth, the server rejects the login. That's a server-side setting nothing on the client can override; the failed `Authenticate` shows in the log regardless of `VerboseLog`. Use your own AppIds plus the worker in that case.
+
 ### Player display name (Steam username)
 
 Games that read their nickname from the Custom Auth response (e.g. Phasmophobia) otherwise show the Worker's constant `Nickname` for *every* player. The plugin fixes this by sending the player's name to the Worker as a custom-auth parameter:

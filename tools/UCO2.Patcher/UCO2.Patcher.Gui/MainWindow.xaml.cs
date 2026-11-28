@@ -235,6 +235,7 @@ public partial class MainWindow : Window
         PhotonNicknameBox.Text = ini.Get("Realtime", "Nickname", ini.Get("Fusion", "Nickname"));
         EosVerboseCheck.IsChecked = ini.GetBool("EOS", "VerboseLog");
         PhotonVerboseCheck.IsChecked = ini.GetBool("Realtime", "VerboseLog") || ini.GetBool("Fusion", "VerboseLog");
+        PhotonKeepGameAppCheck.IsChecked = ini.GetBool("Realtime", "KeepGameApp") || ini.GetBool("Fusion", "KeepGameApp");
         PlayFabVerboseCheck.IsChecked = ini.GetBool("PlayFab", "VerboseLog");
         CoherenceProjectBox.Text = ini.Get("Coherence", "ProjectId");
         CoherenceLocalServerCheck.IsChecked = ini.GetBool("Coherence", "LaunchReplicationServer");
@@ -313,6 +314,7 @@ public partial class MainWindow : Window
             CoherenceLaunchReplicationServer = CoherenceLocalServerCheck.IsChecked == true,
             PhotonNickname = PhotonNicknameBox.Text,
             PhotonVerboseLog = PhotonVerboseCheck.IsChecked == true,
+            PhotonKeepGameApp = PhotonKeepGameAppCheck.IsChecked == true,
             EosVerboseLog = EosVerboseCheck.IsChecked == true,
             LoadDllsEarly = LoadDllsEarlyCheck.IsChecked,
             SdrSafe = SdrSafeCheck.IsChecked,
@@ -406,6 +408,7 @@ public partial class MainWindow : Window
             PhotonRealtimeAppId = PhotonRealtimeBox.Text,
             PhotonFusionAppId = PhotonFusionBox.Text,
             PhotonVoiceAppId = PhotonVoiceBox.Text,
+            PhotonKeepGameApp = PhotonKeepGameAppCheck.IsChecked == true,
             InstallEos = EosCheck.IsChecked == true,
             EosProductId = EosProductBox.Text,
             EosSandboxId = EosSandboxBox.Text,

@@ -135,6 +135,9 @@ public sealed class PatchOptions
     // [Realtime]/[Fusion] VerboseLog -- log every Photon response and status change.
     // Failed connect/auth and dropped connections are logged regardless.
     public bool PhotonVerboseLog { get; set; }
+    // [Realtime]/[Fusion] KeepGameApp -- stay on the game's own Photon app, anonymous auth
+    // (None), no AppIds needed. Only works if that app accepts anonymous clients.
+    public bool PhotonKeepGameApp { get; set; }
     public string EosProductId { get; set; } = "";
     public string EosSandboxId { get; set; } = "";
     public string EosDeploymentId { get; set; } = "";

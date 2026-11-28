@@ -7,7 +7,8 @@ public static class BackendSettingsValidator
     public static IReadOnlyList<MissingBackendSettings> FindMissing(GameScanResult game, PatchOptions options)
     {
         var missing = new List<MissingBackendSettings>();
-        if (options.InstallPhoton)
+        // KeepGameApp uses the game's own Photon app -- no AppIds required.
+        if (options.InstallPhoton && !options.PhotonKeepGameApp)
         {
             var fields = new List<string>();
             if (game.Backends.HasFlag(BackendKind.PhotonFusion))

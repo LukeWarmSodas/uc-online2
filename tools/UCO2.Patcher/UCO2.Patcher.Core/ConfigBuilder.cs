@@ -70,15 +70,23 @@ public static partial class ConfigBuilder
             output.AppendLine();
             bool fusion = game.Backends.HasFlag(BackendKind.PhotonFusion);
             output.AppendLine(fusion ? "[Fusion]" : "[Realtime]");
-            if (fusion)
-                output.AppendLine($"PhotonAppIdFusion={SingleLine(options.PhotonFusionAppId)}");
+            if (options.PhotonKeepGameApp)
+            {
+                // The game's OWN Photon app, anonymous auth -- no AppIds, no worker.
+                output.AppendLine("KeepGameApp=1");
+            }
             else
-                output.AppendLine($"PhotonAppIdRealtime={SingleLine(options.PhotonRealtimeAppId)}");
-            if (!string.IsNullOrWhiteSpace(options.PhotonVoiceAppId))
-                output.AppendLine($"PhotonAppIdVoice={SingleLine(options.PhotonVoiceAppId)}");
-            if (!string.IsNullOrWhiteSpace(options.PhotonNickname))
-                output.AppendLine($"Nickname={SingleLine(options.PhotonNickname)}");
-            output.AppendLine("ForcedAuthType=0");
+            {
+                if (fusion)
+                    output.AppendLine($"PhotonAppIdFusion={SingleLine(options.PhotonFusionAppId)}");
+                else
+                    output.AppendLine($"PhotonAppIdRealtime={SingleLine(options.PhotonRealtimeAppId)}");
+                if (!string.IsNullOrWhiteSpace(options.PhotonVoiceAppId))
+                    output.AppendLine($"PhotonAppIdVoice={SingleLine(options.PhotonVoiceAppId)}");
+                if (!string.IsNullOrWhiteSpace(options.PhotonNickname))
+                    output.AppendLine($"Nickname={SingleLine(options.PhotonNickname)}");
+                output.AppendLine("ForcedAuthType=0");
+            }
             if (options.PhotonVerboseLog)
                 output.AppendLine("VerboseLog=1");
         }
