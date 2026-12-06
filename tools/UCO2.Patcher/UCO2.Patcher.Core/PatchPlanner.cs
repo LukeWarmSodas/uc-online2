@@ -124,14 +124,12 @@ public sealed class PatchPlanner(ArtifactLocator artifacts)
         // winmm.dll (timeGetTime), which loads before OEP -- early enough to arm
         // the SteamStub bypass. (The old XINPUT1_3.dll identity loaded after UE5's
         // D3D12 renderer, too late for the stub; patch.bat retires any left behind.)
-        string? fileName = game.Engine switch
+        string fileName = game.Engine switch
         {
             EngineKind.Unity => "version.dll",
             EngineKind.Unreal => "winmm.dll",
-            _ => null
+            _ => ProxyNameForCustomEngine(game, warnings)
         };
-        if (fileName is null)
-            return;
 
         operations.Add(new PatchOperation
         {
@@ -140,6 +138,22 @@ public sealed class PatchPlanner(ArtifactLocator artifacts)
             TargetPath = Path.Combine(Path.GetDirectoryName(game.ExecutablePath)!, fileName),
             Description = $"Install early overlay proxy as {fileName}"
         });
+    }
+
+    /// <summary>
+    /// Own-engine games (BO3 and the like) used to get no proxy at all, silently, even with the
+    /// option on. Pick a name the exe statically imports, so it loads before the entry point:
+    /// winmm.dll first (the same reason as Unreal), then version.dll. Packed exes can hide their
+    /// imports; fall back to version.dll then, and say the timing is unverified.
+    /// </summary>
+    private static string ProxyNameForCustomEngine(GameScanResult game, List<string> warnings)
+    {
+        var imports = PeImports.Read(game.ExecutablePath);
+        if (PeImports.Imports(imports, "winmm.dll")) return "winmm.dll";
+        if (PeImports.Imports(imports, "version.dll")) return "version.dll";
+        warnings.Add($"{Path.GetFileName(game.ExecutablePath)} doesn't visibly import winmm.dll or version.dll " +
+                     "(it may be packed), so the overlay proxy goes in as version.dll; it may load later than usual.");
+        return "version.dll";
     }
 
     private void AddPlugin(string name, GameScanResult game, List<PatchOperation> operations)

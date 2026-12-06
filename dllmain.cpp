@@ -36,6 +36,7 @@ void InstallEarlyAppIdHook(ISteamUtils* pUtils);
 #include "include/api/api_interfaces.h"
 #include "include/api/api_interfaces_v.h"
 #include "include/api/api_gameserver.h"
+#include "include/api/api_legacy_exports.h"
 #include "include/api/api_breakpad.h"
 #include "include/api/api_shutdown.h"
 #include "include/api/api_factory.h"

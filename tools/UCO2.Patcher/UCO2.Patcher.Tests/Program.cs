@@ -28,6 +28,7 @@ internal static class Program
             TestBackendValidation(root);
             TestPlayFabPlanning(root);
             TestEosPlanning(root);
+            TestCustomEngineProxy(root);
             TestSettingsFlagsAndManualDlc(root);
             TestEosNoPresenceConfig(root);
             TestPhotonKeepGameAppConfig(root);
@@ -354,6 +355,53 @@ internal static class Program
         True(complete.Operations.Any(operation => operation.Description.Contains("playfab_universal", StringComparison.Ordinal)), "Configured PlayFab plugin planned");
         True(!complete.Warnings.Any(warning => warning.Contains("TitleId", StringComparison.Ordinal)), "Configured PlayFab has no TitleId warning");
         passed++;
+    }
+
+    // Own-engine games (BO3...) used to get no overlay proxy at all, silently. Now the name comes from
+    // the exe's imports: winmm.dll when imported, else version.dll with a warning.
+    private static void TestCustomEngineProxy(string root)
+    {
+        string artifactRoot = Path.Combine(root, "ProxyArtifacts");
+        string gameRoot = Path.Combine(root, "ProxyGame");
+        Directory.CreateDirectory(Path.Combine(artifactRoot, "x64"));
+        Directory.CreateDirectory(Path.Combine(gameRoot, "bin"));
+        File.WriteAllBytes(Path.Combine(artifactRoot, "x64", "steam_api64.dll"), [1]);
+        File.WriteAllBytes(Path.Combine(artifactRoot, "overlay_proxy.dll"), [3]);
+        var planner = new PatchPlanner(new ArtifactLocator(artifactRoot));
+        var options = new PatchOptions { OriginalAppId = 123, InstallOverlayProxy = true };
+
+        // exe missing / imports unknown -> version.dll + a warning (never silently nothing)
+        PatchPlan unknown = planner.Create(FakeGame(gameRoot), options);
+        True(unknown.Operations.Any(o => o.TargetPath.EndsWith("version.dll", StringComparison.OrdinalIgnoreCase)), "Custom engine, unknown imports: proxy as version.dll");
+        True(unknown.Warnings.Any(w => w.Contains("version.dll", StringComparison.Ordinal)), "Custom engine, unknown imports: warning");
+
+        // exe that imports WINMM.dll -> winmm.dll, no warning
+        File.WriteAllBytes(Path.Combine(gameRoot, "bin", "game.exe"), MinimalPeImporting("WINMM.dll"));
+        True(PeImports.Imports(PeImports.Read(Path.Combine(gameRoot, "bin", "game.exe")), "winmm.dll"), "PeImports reads the import table");
+        PatchPlan winmm = planner.Create(FakeGame(gameRoot), options);
+        True(winmm.Operations.Any(o => o.TargetPath.EndsWith("winmm.dll", StringComparison.OrdinalIgnoreCase)), "Custom engine importing winmm: proxy as winmm.dll");
+        True(!winmm.Warnings.Any(w => w.Contains("version.dll", StringComparison.Ordinal)), "Custom engine importing winmm: no warning");
+        passed++;
+    }
+
+    /// <summary>A bare PE32+ with one section holding an import directory that names <paramref name="dll"/>.</summary>
+    private static byte[] MinimalPeImporting(string dll)
+    {
+        var d = new byte[0x600];
+        void U16(int o, int v) => BitConverter.GetBytes((ushort)v).CopyTo(d, o);
+        void U32(int o, uint v) => BitConverter.GetBytes(v).CopyTo(d, o);
+        d[0] = (byte)'M'; d[1] = (byte)'Z'; U32(0x3C, 0x40);
+        U32(0x40, 0x00004550);                  // "PE  "
+        U16(0x44, 0x8664); U16(0x46, 1);        // machine, 1 section
+        U16(0x54, 240);                         // size of optional header
+        int opt = 0x58; U16(opt, 0x20B);        // PE32+
+        U32(opt + 112 + 8, 0x1000);             // data dir 1 (imports) RVA
+        int sec = opt + 240;
+        System.Text.Encoding.ASCII.GetBytes(".idata").CopyTo(d, sec);
+        U32(sec + 8, 0x200); U32(sec + 12, 0x1000); U32(sec + 16, 0x200); U32(sec + 20, 0x400);
+        U32(0x400 + 12, 0x1040);                // descriptor 0: name RVA (descriptor 1 is the zero terminator)
+        System.Text.Encoding.ASCII.GetBytes(dll).CopyTo(d, 0x440);
+        return d;
     }
 
     private static void TestEosPlanning(string root)

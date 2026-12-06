@@ -269,7 +269,7 @@ S_API ESteamAPIInitResult S_CALLTYPE SteamInternal_SteamAPI_Init(const char* psz
 	SetAppIDEnv();
 	WriteAppIDFile();
 	UCOLOG("[UCOnline2] AppID forced to %u", g_ForcedAppId);
-	const bool splitSteamContext =
+	bool splitSteamContext =
 		g_SteamNetworkingAppId != 0 && g_SteamNetworkingAppId != g_ForcedAppId;
 
 	if (g_pSteamClient)
@@ -317,6 +317,31 @@ S_API ESteamAPIInitResult S_CALLTYPE SteamInternal_SteamAPI_Init(const char* psz
 		g_ClientUser = connectionClient->ConnectToGlobalUser(g_ClientPipe);
 
 		UCOLOG("[UCOnline2] ConnectToGlobalUser -> %u\r\n", (uint32)g_ClientUser);
+
+		// SDR=yes connects the user while the process presents as ogAppId. Steam
+		// can refuse that (seen on BO3: ConnectToGlobalUser -> 0 every launch, most
+		// likely because the account doesn't own ogAppId), and failing Init here
+		// just makes the game sit idle and quit. Fall back to the plain ForcedAppId
+		// connection -- exactly what SDR=no does -- so the game still runs; only the
+		// SDR relay auth is lost for this session.
+		if (g_ClientUser == 0 && splitSteamContext && g_pSteamClientSafe)
+		{
+			char msg[256];
+			_snprintf_s(msg, sizeof(msg), _TRUNCATE,
+				"[UCOnline2] SDR: Steam refused the user as AppId %u; falling back to a plain "
+				"AppId %u connection (SDR relay auth is off for this session -- set SDR=no to "
+				"skip this attempt)\r\n", g_SteamNetworkingAppId, g_ForcedAppId);
+			UCOColor(FOREGROUND_RED | FOREGROUND_INTENSITY, msg);
+			connectionClient->BReleaseSteamPipe(g_ClientPipe);
+			g_SteamNetworkingAppId = 0;    // SetAppIDEnv() and the rest now behave as SDR=no
+			splitSteamContext = false;
+			SetSteamAppEnvironment(g_ForcedAppId);
+			connectionClient = g_pSteamClientSafe;
+			g_pSteamClient = connectionClient;
+			g_ClientPipe = connectionClient->CreateSteamPipe();
+			g_ClientUser = g_ClientPipe ? connectionClient->ConnectToGlobalUser(g_ClientPipe) : 0;
+			UCOLOG("[UCOnline2] SDR fallback: ConnectToGlobalUser -> %u\r\n", (uint32)g_ClientUser);
+		}
 	}
 	else
 	{
