@@ -295,8 +295,5 @@ jobs:
           files: |
             dist/uc-online2-${{ github.ref_name }}-release.zip
             dist/uc-online2-${{ github.ref_name }}-debug.zip
-          body: |
-            > ⚠️ **`UCO2.Patcher.exe` (the GUI patcher) is experimental.** If it
-            > misbehaves, run `patch.bat /legacy` for the original interactive flow.
           generate_release_notes: true
           fail_on_unmatched_files: true
