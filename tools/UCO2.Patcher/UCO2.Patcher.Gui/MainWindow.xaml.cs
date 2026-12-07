@@ -667,7 +667,15 @@ public partial class MainWindow : Window
                 return;
             }
             if (release.ReleaseArchive is null) throw new InvalidOperationException("The latest release has no release ZIP.");
-            if (!NativeDialog.Confirm(this, "UCOnline2 update available", $"Download and install {release.TagName}? The selected game can be refreshed with the new DLLs after restart.")) return;
+            // Show what's new before anything downloads. Notes failing to load must not block
+            // the update: the window then says so and offers the GitHub page instead.
+            IReadOnlyList<ReleaseNote> notes = [];
+            try { notes = await updates.GetChangelogAsync(artifacts.CurrentVersion, release.TagName); }
+            catch (Exception ex) { Log($"Couldn't load the release notes: {ex.Message}"); }
+            SetBusy(false);
+            var whatsNew = new UpdateWindow(artifacts.CurrentVersion, release, notes) { Owner = this };
+            if (whatsNew.ShowDialog() != true) return;
+            SetBusy(true, $"Downloading {release.TagName}...");
             string archive = await updates.DownloadAsync(release.ReleaseArchive, new Progress<double>(value => Progress.Value = value));
             string executable = Environment.ProcessPath ?? throw new InvalidOperationException("Executable path unavailable.");
             Process.Start(SelfUpdateService.CreateUpdaterStartInfo(

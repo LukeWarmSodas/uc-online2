@@ -242,6 +242,15 @@ public sealed record ReleaseInfo(
     bool IsPrerelease,
     ReleaseAsset? ReleaseArchive);
 
+/// <summary>One release's notes (GitHub release body, Markdown), for the "what's new" screen.</summary>
+public sealed record ReleaseNote(
+    string TagName,
+    string Name,
+    DateTimeOffset? PublishedAt,
+    string Body,
+    bool IsPrerelease = false,
+    bool IsDraft = false);
+
 public sealed record InstalledFileStatus(string Description, string TargetPath, bool Exists, bool Current);
 
 public sealed record FixPackageResult(string ArchivePath, int FileCount);

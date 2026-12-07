@@ -29,6 +29,7 @@ internal static class Program
             TestPlayFabPlanning(root);
             TestEosPlanning(root);
             TestCustomEngineProxy(root);
+            TestChangelogSelection();
             TestSettingsFlagsAndManualDlc(root);
             TestEosNoPresenceConfig(root);
             TestPhotonKeepGameAppConfig(root);
@@ -357,6 +358,18 @@ internal static class Program
         passed++;
     }
 
+    // "What's new": every regular release after the installed one, up to the latest, newest first.
+    private static void TestChangelogSelection()
+    {
+        ReleaseNote R(string tag, bool pre = false, bool draft = false) => new(tag, tag, null, "notes " + tag, pre, draft);
+        var all = new[] { R("v1.20.15"), R("v1.20.16"), R("v1.20.17-beta", pre: true), R("v1.20.17"),
+                          R("v1.20.18"), R("v1.20.19", draft: true), R("v1.20.20") };
+        string[] got = UpdateService.SelectNewer(all, "v1.20.15", "v1.20.18").Select(n => n.TagName).ToArray();
+        Equal("v1.20.18,v1.20.17,v1.20.16", string.Join(",", got), "Changelog: skipped versions, newest first, no pre/draft/beyond-latest");
+        Equal(0, UpdateService.SelectNewer(all, "v1.20.18", "v1.20.18").Count, "Changelog: nothing when already current");
+        passed++;
+    }
+
     // Own-engine games (BO3...) used to get no overlay proxy at all, silently. Now the name comes from
     // the exe's imports: winmm.dll when imported, else version.dll with a warning.
     private static void TestCustomEngineProxy(string root)
@@ -391,7 +404,7 @@ internal static class Program
         void U16(int o, int v) => BitConverter.GetBytes((ushort)v).CopyTo(d, o);
         void U32(int o, uint v) => BitConverter.GetBytes(v).CopyTo(d, o);
         d[0] = (byte)'M'; d[1] = (byte)'Z'; U32(0x3C, 0x40);
-        U32(0x40, 0x00004550);                  // "PE  "
+        U32(0x40, 0x00004550);                  // "PE" + two zero bytes signature
         U16(0x44, 0x8664); U16(0x46, 1);        // machine, 1 section
         U16(0x54, 240);                         // size of optional header
         int opt = 0x58; U16(opt, 0x20B);        // PE32+

@@ -19,10 +19,7 @@
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="UCOnline2 Patcher" FontSize="15" FontWeight="Bold" Foreground="{StaticResource TextBrightBrush}" />
-                    <Border Background="{StaticResource WarnBgBrush}" BorderBrush="{StaticResource WarnBrush}" BorderThickness="1" Margin="10,0,0,0" Padding="6,2" VerticalAlignment="Center">
-                        <TextBlock Text="EXPERIMENTAL" Foreground="{StaticResource WarnBrush}" FontSize="10" FontWeight="Bold" />
-                    </Border>
-                    <Border Background="{StaticResource WindowBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Margin="8,0,0,0" Padding="6,2" VerticalAlignment="Center">
+                    <Border Background="{StaticResource WindowBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Margin="10,0,0,0" Padding="6,2" VerticalAlignment="Center">
                         <TextBlock x:Name="VersionText" Foreground="{StaticResource FaintBrush}" FontSize="11" />
                     </Border>
                 </StackPanel>

@@ -49,6 +49,44 @@ public sealed class UpdateService : IDisposable
             releaseArchive);
     }
 
+    /// <summary>
+    /// Notes for every regular release the user would get by updating: newer than
+    /// <paramref name="currentVersion"/>, up to <paramref name="latestTag"/>, newest first. Someone
+    /// skipping several versions sees all of them, not just the latest.
+    /// </summary>
+    public async Task<IReadOnlyList<ReleaseNote>> GetChangelogAsync(string currentVersion, string latestTag, CancellationToken cancellationToken = default)
+    {
+        using HttpResponseMessage response = await client.GetAsync(
+            "https://api.github.com/repos/LukeWarmSodas/uc-online2/releases?per_page=30",
+            cancellationToken);
+        response.EnsureSuccessStatusCode();
+        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using JsonDocument document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+
+        var all = new List<ReleaseNote>();
+        foreach (JsonElement r in document.RootElement.EnumerateArray())
+        {
+            DateTimeOffset? published = r.TryGetProperty("published_at", out JsonElement p) && p.ValueKind == JsonValueKind.String
+                && DateTimeOffset.TryParse(p.GetString(), out DateTimeOffset when) ? when : null;
+            all.Add(new ReleaseNote(
+                r.GetProperty("tag_name").GetString() ?? "",
+                r.TryGetProperty("name", out JsonElement n) ? n.GetString() ?? "" : "",
+                published,
+                r.TryGetProperty("body", out JsonElement b) ? b.GetString() ?? "" : "",
+                r.TryGetProperty("prerelease", out JsonElement pre) && pre.GetBoolean(),
+                r.TryGetProperty("draft", out JsonElement draft) && draft.GetBoolean()));
+        }
+        return SelectNewer(all, currentVersion, latestTag);
+    }
+
+    /// <summary>The releases between the installed version (exclusive) and the latest (inclusive), regular only, newest first.</summary>
+    public static IReadOnlyList<ReleaseNote> SelectNewer(IEnumerable<ReleaseNote> releases, string currentVersion, string latestTag) =>
+        releases
+            .Where(r => !r.IsPrerelease && !r.IsDraft)
+            .Where(r => IsNewer(currentVersion, r.TagName) && !IsNewer(latestTag, r.TagName))
+            .OrderByDescending(r => ParseVersion(r.TagName))
+            .ToArray();
+
     public async Task<string> DownloadAsync(ReleaseAsset asset, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
     {
         string downloadDirectory = Path.Combine(Path.GetTempPath(), "UCOnline2", "updates", Guid.NewGuid().ToString("N"));

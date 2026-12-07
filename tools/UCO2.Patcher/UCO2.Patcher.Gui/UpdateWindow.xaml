@@ -1,0 +1,40 @@
+<Window x:Class="UCO2.Patcher.Gui.UpdateWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Update available" Width="760" Height="640" MinWidth="560" MinHeight="420"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="70" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="62" />
+        </Grid.RowDefinitions>
+
+        <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+            <Grid Margin="20,0">
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="Update available" FontSize="21" FontWeight="SemiBold" />
+                    <TextBlock x:Name="SubheadingText" Foreground="{StaticResource MutedBrush}" />
+                </StackPanel>
+                <Border HorizontalAlignment="Right" VerticalAlignment="Center" Background="{StaticResource PanelAltBrush}"
+                        BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" Padding="10,4">
+                    <TextBlock x:Name="VersionBadge" Foreground="{StaticResource AccentBrush}" FontWeight="Bold" />
+                </Border>
+            </Grid>
+        </Border>
+
+        <FlowDocumentScrollViewer Grid.Row="1" x:Name="NotesViewer" Background="{StaticResource WindowBrush}"
+                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                  IsToolBarVisible="False" Padding="8,4" />
+
+        <Border Grid.Row="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
+            <Grid Margin="16,0">
+                <Button Style="{StaticResource GhostButton}" Content="View on GitHub" HorizontalAlignment="Left" VerticalAlignment="Center" Click="GitHub_Click" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button Content="Not now" MinWidth="90" IsCancel="True" />
+                    <Button Content="Download and install" MinWidth="170" Style="{StaticResource PrimaryButton}" IsDefault="True" Click="Install_Click" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
