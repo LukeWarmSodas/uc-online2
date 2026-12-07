@@ -511,6 +511,14 @@ BOOL WINAPI DllMain(HMODULE hModule, DWORD dwReason, LPVOID lpReserved)
 			g_SteamNetworkingAppId = g_OriginalAppId;
 			if (g_SteamNetworkingAppId == 0)
 				UCOLOG("[UCOnline2] SDR=yes ignored: ogAppId is required");
+			// Set by the SDR relaunch (api_client.h): Steam refused SDR in the previous
+			// launch, so this run connects the plain way.
+			char noSdr[8] = { 0 };
+			if (g_SteamNetworkingAppId != 0 && GetEnvironmentVariableA("UCO2_NO_SDR", noSdr, sizeof(noSdr)) > 0)
+			{
+				g_SteamNetworkingAppId = 0;
+				UCOLOG("[UCOnline2] SDR off for this run: relaunched after Steam refused the SDR connection");
+			}
 		}
 
 		g_bRealAppIdEnv = s_PluginLoader.GetRealAppIdEnv();

@@ -263,6 +263,49 @@ S_API const char* S_CALLTYPE SteamAPI_GetSteamInstallPath()
 	return "UCOnline2_InvalidPath";
 }
 
+// Start a fresh copy of the game with SDR off (same exe, command line and working
+// folder; UCO2_NO_SDR=1 in its environment). False if this already IS that
+// relaunch -- never loop -- or the process couldn't be started.
+static bool RelaunchWithoutSdr()
+{
+	wchar_t flag[8] = { 0 };
+	if (GetEnvironmentVariableW(L"UCO2_NO_SDR", flag, 8) > 0) return false;
+
+	wchar_t exe[MAX_PATH] = { 0 };
+	if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return false;
+
+	// Same look as the proxy's "Steam isn't running" box. Blocking: the relaunch
+	// starts once it's dismissed, so the user sees why the game restarts.
+	MessageBoxA(nullptr,
+		"SDR isn't supported on this title.\n\n"
+		"Steam refused the SDR connection (it only works for games your account owns), "
+		"so the game will relaunch with SDR off.\n\n"
+		"Set SDR=no in union-crax.ini to skip this next time.",
+		"UCOnline2", MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+
+	static wchar_t cmd[32768];
+	wcsncpy_s(cmd, GetCommandLineW(), _TRUNCATE);   // CreateProcessW may write to it
+
+	SetEnvironmentVariableW(L"UCO2_NO_SDR", L"1");
+	// Our DllMain stamped ogAppId into these for the SDR context; the new process's
+	// DllMain sets them again, for ForcedAppId this time.
+	SetEnvironmentVariableW(L"SteamAppId", nullptr);
+	SetEnvironmentVariableW(L"SteamGameId", nullptr);
+
+	STARTUPINFOW si = { sizeof(si) };
+	PROCESS_INFORMATION pi = {};
+	if (!CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+	{
+		UCOLOG("[UCOnline2] SDR relaunch failed (CreateProcess error %lu)\r\n", GetLastError());
+		SetEnvironmentVariableW(L"UCO2_NO_SDR", nullptr);
+		return false;
+	}
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	UCOLOG("[UCOnline2] SDR relaunch: started PID %lu with SDR off\r\n", pi.dwProcessId);
+	return true;
+}
+
 S_API ESteamAPIInitResult S_CALLTYPE SteamInternal_SteamAPI_Init(const char* pszVersions, SteamErrMsg* pOutErr)
 {
 	UCOLOG("[UCOnline2] SteamAPI_Init\r\n");
@@ -318,12 +361,14 @@ S_API ESteamAPIInitResult S_CALLTYPE SteamInternal_SteamAPI_Init(const char* psz
 
 		UCOLOG("[UCOnline2] ConnectToGlobalUser -> %u\r\n", (uint32)g_ClientUser);
 
-		// SDR=yes connects the user while the process presents as ogAppId. Steam
-		// can refuse that (seen on BO3: ConnectToGlobalUser -> 0 every launch, most
-		// likely because the account doesn't own ogAppId), and failing Init here
-		// just makes the game sit idle and quit. Fall back to the plain ForcedAppId
-		// connection -- exactly what SDR=no does -- so the game still runs; only the
-		// SDR relay auth is lost for this session.
+		// SDR=yes ties the process to ogAppId (the env is stamped before Steam's
+		// overlay registers the process), and Steam refuses a user connection from a
+		// process tied to a game the account doesn't own -- BO3 and RoR2 both: every
+		// connect -> 0, including a plain 480 retry in this same process, because the
+		// registration belongs to the process. So: try the in-process retry, and if
+		// Steam still refuses, relaunch the game once with SDR off (UCO2_NO_SDR=1,
+		// honoured by our DllMain and the early-load proxy) so the new process
+		// registers as ForcedAppId from the start, exactly like SDR=no.
 		if (g_ClientUser == 0 && splitSteamContext && g_pSteamClientSafe)
 		{
 			char msg[256];
@@ -341,6 +386,14 @@ S_API ESteamAPIInitResult S_CALLTYPE SteamInternal_SteamAPI_Init(const char* psz
 			g_ClientPipe = connectionClient->CreateSteamPipe();
 			g_ClientUser = g_ClientPipe ? connectionClient->ConnectToGlobalUser(g_ClientPipe) : 0;
 			UCOLOG("[UCOnline2] SDR fallback: ConnectToGlobalUser -> %u\r\n", (uint32)g_ClientUser);
+
+			if (g_ClientUser == 0 && RelaunchWithoutSdr())
+			{
+				UCOColor(FOREGROUND_RED | FOREGROUND_INTENSITY,
+					"[UCOnline2] SDR: Steam still refused this process; relaunched the game with SDR off "
+					"(set SDR=no in union-crax.ini to skip this)\r\n");
+				TerminateProcess(GetCurrentProcess(), 0);
+			}
 		}
 	}
 	else

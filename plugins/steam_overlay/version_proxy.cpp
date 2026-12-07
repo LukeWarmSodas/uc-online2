@@ -267,8 +267,15 @@ static DWORD WINAPI LoaderThread(void*)
     // the process to 480 before UCO2's SDR path runs, so the relay refuses to
     // route. Mirror UCO2's own split (SetAppIDEnv): put ogAppId on the context
     // vars and steer the overlay at the spoofed id via SteamOverlayGameId.
+    // UCO2_NO_SDR=1: UCO2 relaunched the game because Steam refused the SDR
+    // connection (the account doesn't own ogAppId). Stamping ogAppId here would
+    // tie the new process to it again, so this run takes the plain path.
     char ogAppId[32] = {};
-    if (ReadIniBool("VersionProxy", "SdrSafe", false) &&
+    char noSdr[8] = {};
+    const bool sdrRelaunch = GetEnvironmentVariableA("UCO2_NO_SDR", noSdr, sizeof(noSdr)) > 0;
+    if (sdrRelaunch)
+        Log("[steam_overlay] SdrSafe skipped: relaunched with SDR off");
+    if (!sdrRelaunch && ReadIniBool("VersionProxy", "SdrSafe", false) &&
         ReadIniString("Settings", "ogAppId", ogAppId, sizeof(ogAppId)))
     {
         SetEnvironmentVariableA("SteamAppId", ogAppId);
