@@ -149,7 +149,10 @@ struct EOS_Connect_LoginOptions {
 };
 
 // EOS_Platform_Options -- we only read the leading id string fields.
-// Layout (1.15.x, x64), offsets validated by ApiVersion sanity check:
+// Layout (x64; first written against 1.15.x, re-verified unchanged against the
+// 1.20.0.3 headers -- PlatformOptions ApiVersion 15 only appended fields after
+// +128, and every EOS_* export this plugin uses still exists), offsets validated
+// by ApiVersion sanity check:
 //   int32 ApiVersion;            (+0)
 //   [4 pad]                      (+4)
 //   void* Reserved;              (+8)

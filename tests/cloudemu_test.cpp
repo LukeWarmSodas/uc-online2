@@ -17,6 +17,10 @@ typedef uint64   SteamAPICall_t;
 typedef uint64   UGCFileWriteStreamHandle_t;
 const UGCFileWriteStreamHandle_t k_UGCFileStreamHandleInvalid = 0xffffffffffffffffull;
 #define S_CALLTYPE __cdecl
+// globals.h normally supplies these (the x86 __thiscall shims); the test is x64.
+#define UCO_THISCALL
+#define UCO_EDX
+#define UCO_EDX_ARG
 
 enum EResult { k_EResultOK = 1, k_EResultFail = 2, k_EResultFileNotFound = 9 };
 
@@ -33,6 +37,22 @@ static int g_ClientUser = 1;
 #define UCOLOG(...) do { printf("    log: "); printf(__VA_ARGS__); printf("\n"); } while (0)
 
 #include "api/remote_storage_emu.h"
+
+// --- a fake spoofed-app bucket (what real Steam's 480 folder would hold) ---
+struct FakeFile { const char* name; const char* data; };
+static FakeFile g_bucket[] = {
+    { "mine.sav",               "MYSAVE" },     // this game's existing save
+    { "other_game/Profile.dat", "NOTMINE" },    // another UCO2 game's save
+    { "gone.sav",               "OLD" },        // a save this game will delete
+};
+static int g_bucketReads = 0;
+static int32 FakeCount(void*) { return 3; }
+static const char* FakeNameAndSize(void*, int i, int32* sz) { *sz = (int32)strlen(g_bucket[i].data); return g_bucket[i].name; }
+static int32 FakeRead(void*, const char* name, void* out, int32 cb) {
+    for (auto& f : g_bucket)
+        if (_stricmp(f.name, name) == 0) { ++g_bucketReads; int32 n = (int32)strlen(f.data); n = n < cb ? n : cb; memcpy(out, f.data, n); return n; }
+    return 0;
+}
 
 static int g_fail = 0;
 static void Check(bool ok, const char* what) {
@@ -151,6 +171,49 @@ int main() {
     // --- delete
     Check(UcoCloudEmu::FileDelete("SaveData") && !UcoCloudEmu::FileExists("SaveData"), "FileDelete");
     Check(!UcoCloudEmu::FileDelete("SaveData"), "deleting a missing file fails");
+
+    // --- on-demand import from the spoofed app's bucket
+    static int fakeIface = 0;
+    UcoCloudEmu::SetSource(&fakeIface, &FakeCount, &FakeNameAndSize, &FakeRead);
+    Check(g_bucketReads == 0, "registering the bucket copies nothing");
+    Check(GetFileAttributesA((base + "\\uco_cloud\\mine.sav").c_str()) == INVALID_FILE_ATTRIBUTES, "nothing imported up front");
+
+    int32 listed = UcoCloudEmu::GetFileCount();
+    bool listsMine = false;
+    for (int32 i = 0; i < listed; ++i) { int32 z; if (strcmp(UcoCloudEmu::GetFileNameAndSize(i, &z), "mine.sav") == 0 && z == 6) listsMine = true; }
+    Check(listsMine, "bucket files are LISTED (so a save-slot screen finds them)");
+    Check(g_bucketReads == 0, "listing reads nothing");
+    // RoR2 pattern: list, then size/timestamp/exists every entry. Must copy nothing.
+    Check(UcoCloudEmu::FileExists("other_game/Profile.dat"), "a bucket-only file reports as existing");
+    Check(UcoCloudEmu::GetFileSize("other_game/Profile.dat") == 7, "...with the bucket's size");
+    UcoCloudEmu::GetFileTimestamp("other_game/Profile.dat");
+    Check(g_bucketReads == 0 && GetFileAttributesA((base + "\\uco_cloud\\other_game").c_str()) == INVALID_FILE_ATTRIBUTES,
+          "exists/size/timestamp queries copy nothing");
+
+    char mbuf[16] = {};
+    Check(UcoCloudEmu::FileRead("MINE.SAV", mbuf, sizeof(mbuf)) == 6 && memcmp(mbuf, "MYSAVE", 6) == 0,
+          "reading a bucket file imports it (case-insensitive)");
+    Check(GetFileAttributesA((base + "\\uco_cloud\\MINE.SAV").c_str()) != INVALID_FILE_ATTRIBUTES, "...and it is now local");
+    Check(GetFileAttributesA((base + "\\uco_cloud\\other_game").c_str()) == INVALID_FILE_ATTRIBUTES,
+          "another game's save was NOT copied");
+    UcoCloudEmu::FileRead("mine.sav", mbuf, sizeof(mbuf));
+    Check(g_bucketReads == 1, "second read is served locally");
+
+    Check(UcoCloudEmu::FileDelete("gone.sav"), "deleting a bucket-only file succeeds");
+    Check(!UcoCloudEmu::FileExists("gone.sav") && g_bucketReads == 1, "...and it is never imported afterwards");
+    Check(UcoCloudEmu::FileDelete("mine.sav") && !UcoCloudEmu::FileExists("mine.sav"),
+          "a deleted import is not resurrected from the bucket");
+    Check(!UcoCloudEmu::FileExists("brand_new.sav"), "unknown names are simply absent");
+
+    // The decisions survive a restart: reload the manifest from disk.
+    UcoCloudEmu::s_known.clear(); UcoCloudEmu::s_logged.clear();
+    UcoCloudEmu::LoadManifest();
+    Check(!UcoCloudEmu::FileExists("mine.sav") && !UcoCloudEmu::FileExists("gone.sav") && g_bucketReads == 1,
+          "deletions persist across launches (.uco_known)");
+    int32 n2 = UcoCloudEmu::GetFileCount(); bool listsManifest = false;
+    for (int32 i = 0; i < n2; ++i) { int32 z; if (strstr(UcoCloudEmu::GetFileNameAndSize(i, &z), "uco_known")) listsManifest = true; }
+    Check(!listsManifest, "the manifest is hidden from the game's listing");
+    Check(!UcoCloudEmu::FileWrite(".uco_known", "x", 1), "the game cannot overwrite the manifest");
 
     printf("\n%s\n", g_fail ? "FAILURES" : "all checks passed");
     return g_fail ? 1 : 0;

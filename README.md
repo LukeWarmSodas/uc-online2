@@ -168,10 +168,12 @@ a different game.
    only stops the upload; writes still go to the shared folder. So they get somewhere
    else to land.
 
-Anything already in the spoofed app's cloud folder is **copied** into `uco_cloud\` the
-first time the game runs with this on, so an existing save is not left behind. Nothing
-is deleted — the originals stay where they were, and `%TEMP%\uc_online2.log` lists what
-was imported.
+An existing save in the spoofed app's cloud folder is **copied** into `uco_cloud\` the
+first time the game reads it, so it is not left behind. Only files the game actually
+reads come across: that folder is shared by every UCO2 game, and other games' saves stay
+out. Nothing is deleted — the originals stay where they were. `uco_cloud\.uco_known`
+remembers what the game has saved or deleted, so a save it deleted doesn't come back.
+`%TEMP%\uc_online2.log` lists every save file the game touches and what happened.
 
 Set `LocalSaves=false` to go back to writing straight into the spoofed AppId's cloud
 folder. Workshop/UGC is unaffected either way; it still talks to real Steam.

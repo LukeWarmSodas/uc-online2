@@ -35,6 +35,7 @@ void InstallEarlyAppIdHook(ISteamUtils* pUtils);
 #include "include/api/api_client.h"
 #include "include/api/api_interfaces.h"
 #include "include/api/api_interfaces_v.h"
+#include "include/api/api_interfaces_v_compat.h"
 #include "include/api/api_gameserver.h"
 #include "include/api/api_legacy_exports.h"
 #include "include/api/api_breakpad.h"
@@ -1435,12 +1436,12 @@ static void SteamStub_LogCb(const char* m) { UCOLOG("[UCOnline2] %s", m); }
 // reference Outbound plugin under plugins/outbound/.
 // ============================================================
 
-typedef uint32 (S_CALLTYPE *Fn_GetAppID)(void* pThis);
-typedef bool   (S_CALLTYPE *Fn_BIsSubscribedApp)(void* pThis, AppId_t appID);
-typedef bool   (S_CALLTYPE *Fn_BIsDlcInstalled)(void* pThis, AppId_t appID);
-typedef uint32 (S_CALLTYPE *Fn_GetEarliestPurchase)(void* pThis, AppId_t appID);
-typedef int    (S_CALLTYPE *Fn_GetDLCCount)(void* pThis);
-typedef bool   (S_CALLTYPE *Fn_BGetDLCDataByIndex)(void* pThis, int iDLC, AppId_t* pAppID,
+typedef uint32 (UCO_THISCALL *Fn_GetAppID)(void* pThis UCO_EDX);
+typedef bool   (UCO_THISCALL *Fn_BIsSubscribedApp)(void* pThis UCO_EDX, AppId_t appID);
+typedef bool   (UCO_THISCALL *Fn_BIsDlcInstalled)(void* pThis UCO_EDX, AppId_t appID);
+typedef uint32 (UCO_THISCALL *Fn_GetEarliestPurchase)(void* pThis UCO_EDX, AppId_t appID);
+typedef int    (UCO_THISCALL *Fn_GetDLCCount)(void* pThis UCO_EDX);
+typedef bool   (UCO_THISCALL *Fn_BGetDLCDataByIndex)(void* pThis UCO_EDX, int iDLC, AppId_t* pAppID,
                                                    bool* pbAvailable, char* pchName, int cchName);
 
 static Fn_GetAppID            g_pfnOriginalGetAppID           = nullptr;
@@ -1459,9 +1460,9 @@ static bool                g_bDlcCountLoggedFirst        = false;
 // via ISteamApps::BIsSubscribedApp(GetAppID()). Real Steam answers
 // false because the user owns Spacewar (480), not the real AppId.
 // Return true for the ogAppId.
-static bool S_CALLTYPE Hooked_BIsSubscribedApp(void* pThis, AppId_t appID)
+static bool UCO_THISCALL Hooked_BIsSubscribedApp(void* pThis UCO_EDX, AppId_t appID)
 {
-    bool original = g_pfnOriginalBIsSubscribedApp(pThis, appID);
+    bool original = g_pfnOriginalBIsSubscribedApp(pThis UCO_EDX_ARG, appID);
     if (original) return true;
 
     // Real Steam answers for the SPOOFED AppId, so it says false both for the
@@ -1482,9 +1483,9 @@ static bool S_CALLTYPE Hooked_BIsSubscribedApp(void* pThis, AppId_t appID)
 // BIsSubscribedApp was hooked, so a game asking "do I own <id>?" was answered,
 // while a game ENUMERATING its DLC through GetDLCCount/BGetDLCDataByIndex got
 // real Steam's answer for AppId 480 -- i.e. no DLC at all.
-static bool S_CALLTYPE Hooked_BIsDlcInstalled(void* pThis, AppId_t appID)
+static bool UCO_THISCALL Hooked_BIsDlcInstalled(void* pThis UCO_EDX, AppId_t appID)
 {
-    if (g_pfnOriginalBIsDlcInstalled && g_pfnOriginalBIsDlcInstalled(pThis, appID))
+    if (g_pfnOriginalBIsDlcInstalled && g_pfnOriginalBIsDlcInstalled(pThis UCO_EDX_ARG, appID))
         return true;
 
     const bool ours = UcoDlcStore::IsInstalled((uint32)appID);
@@ -1498,10 +1499,10 @@ static bool S_CALLTYPE Hooked_BIsDlcInstalled(void* pThis, AppId_t appID)
 
 // Some games treat a purchase time of 0 as "not owned", so answering the
 // ownership question alone isn't enough. Backdated by four days.
-static uint32 S_CALLTYPE Hooked_GetEarliestPurchaseUnixTime(void* pThis, AppId_t appID)
+static uint32 UCO_THISCALL Hooked_GetEarliestPurchaseUnixTime(void* pThis UCO_EDX, AppId_t appID)
 {
     uint32 original = g_pfnOriginalGetEarliestPurchase
-                    ? g_pfnOriginalGetEarliestPurchase(pThis, appID) : 0;
+                    ? g_pfnOriginalGetEarliestPurchase(pThis UCO_EDX_ARG, appID) : 0;
     if (original) return original;
     if (!UcoDlcStore::IsOwned((uint32)appID)) return 0;
     return (uint32)(time(nullptr) - 4 * 24 * 60 * 60);
@@ -1510,9 +1511,9 @@ static uint32 S_CALLTYPE Hooked_GetEarliestPurchaseUnixTime(void* pThis, AppId_t
 // Enumeration. UnlockAll can answer any ownership question without knowing the
 // ids, but it cannot invent a LIST -- only DLC named in the ini can be reported
 // here, which is why [DLC] entries matter for games that build a DLC menu.
-static int S_CALLTYPE Hooked_GetDLCCount(void* pThis)
+static int UCO_THISCALL Hooked_GetDLCCount(void* pThis UCO_EDX)
 {
-    const int original = g_pfnOriginalGetDLCCount ? g_pfnOriginalGetDLCCount(pThis) : 0;
+    const int original = g_pfnOriginalGetDLCCount ? g_pfnOriginalGetDLCCount(pThis UCO_EDX_ARG) : 0;
     const int ours = UcoDlcStore::Count();
     if (ours <= 0) return original;
 
@@ -1525,23 +1526,23 @@ static int S_CALLTYPE Hooked_GetDLCCount(void* pThis)
     return ours;
 }
 
-static bool S_CALLTYPE Hooked_BGetDLCDataByIndex(void* pThis, int iDLC, AppId_t* pAppID,
+static bool UCO_THISCALL Hooked_BGetDLCDataByIndex(void* pThis UCO_EDX, int iDLC, AppId_t* pAppID,
                                                  bool* pbAvailable, char* pchName, int cchName)
 {
     if (UcoDlcStore::Count() > 0)
         return UcoDlcStore::Get(iDLC, (uint32_t*)pAppID, pbAvailable, pchName, cchName);
     return g_pfnOriginalBGetDLCDataByIndex
-         ? g_pfnOriginalBGetDLCDataByIndex(pThis, iDLC, pAppID, pbAvailable, pchName, cchName)
+         ? g_pfnOriginalBGetDLCDataByIndex(pThis UCO_EDX_ARG, iDLC, pAppID, pbAvailable, pchName, cchName)
          : false;
 }
 
 // Make ISteamUtils::GetAppID() report ogAppId so the rest of the
 // game stack agrees on the "real" AppId (matches the way OnlineFix
 // exposes RealAppId via the same interface).
-static uint32 S_CALLTYPE Hooked_GetAppID(void* pThis)
+static uint32 UCO_THISCALL Hooked_GetAppID(void* pThis UCO_EDX)
 {
     if (g_OriginalAppId == 0 || g_OriginalAppId == g_ForcedAppId)
-        return g_pfnOriginalGetAppID ? g_pfnOriginalGetAppID(pThis) : g_ForcedAppId;
+        return g_pfnOriginalGetAppID ? g_pfnOriginalGetAppID(pThis UCO_EDX_ARG) : g_ForcedAppId;
 
     if (!g_bGetAppIDLoggedFirst)
     {
@@ -1791,14 +1792,14 @@ static HAuthTicket UcoEmitAuthTicket(void* pTicket, int cbMaxTicket, uint32* pcb
 // SteamUser021 takes three arguments; 022 and later added the networking
 // identity. Same body, two entry points -- calling through the wrong arity
 // would corrupt the call.
-static HAuthTicket S_CALLTYPE Hooked_GetAuthSessionTicket3(void* pThis, void* pTicket,
+static HAuthTicket UCO_THISCALL Hooked_GetAuthSessionTicket3(void* pThis UCO_EDX, void* pTicket,
                                                            int cbMaxTicket, uint32* pcbTicket)
 {
     (void)pThis;
     return UcoEmitAuthTicket(pTicket, cbMaxTicket, pcbTicket);
 }
 
-static HAuthTicket S_CALLTYPE Hooked_GetAuthSessionTicket4(void* pThis, void* pTicket,
+static HAuthTicket UCO_THISCALL Hooked_GetAuthSessionTicket4(void* pThis UCO_EDX, void* pTicket,
                                                            int cbMaxTicket, uint32* pcbTicket,
                                                            const void* pIdentity)
 {
@@ -1820,7 +1821,7 @@ static HAuthTicket S_CALLTYPE Hooked_GetAuthSessionTicket4(void* pThis, void* pT
 // locally-parseable structure as the session ticket; the signature we cannot
 // forge stays zeroed (anything that verifies it server-side is out of reach by
 // definition, exactly as for GetAuthSessionTicket).
-static HAuthTicket S_CALLTYPE Hooked_GetAuthTicketForWebApi(void* pThis, const char* pchIdentity)
+static HAuthTicket UCO_THISCALL Hooked_GetAuthTicketForWebApi(void* pThis UCO_EDX, const char* pchIdentity)
 {
     (void)pThis;
 
@@ -1851,7 +1852,7 @@ static HAuthTicket S_CALLTYPE Hooked_GetAuthTicketForWebApi(void* pThis, const c
 // GetAuthSessionTicket.  Its payload is still handed to the game server as an
 // opaque auth blob, so use the same locally parseable ticket structure.  The
 // endpoint arguments are retained in the signature for ABI compatibility.
-static int S_CALLTYPE Hooked_InitiateGameConnection(void* pThis, void* pAuthBlob,
+static int UCO_THISCALL Hooked_InitiateGameConnection(void* pThis UCO_EDX, void* pAuthBlob,
                                                     int cbMaxAuthBlob, CSteamID steamIDGameServer,
                                                     uint32 unIPServer, uint16 usPortServer,
                                                     bool bSecure)
@@ -1881,14 +1882,14 @@ static int S_CALLTYPE Hooked_InitiateGameConnection(void* pThis, void* pAuthBlob
     return (int)cb;
 }
 
-static void S_CALLTYPE Hooked_TerminateGameConnection(void* pThis,
+static void UCO_THISCALL Hooked_TerminateGameConnection(void* pThis UCO_EDX,
                                                        uint32 unIPServer, uint16 usPortServer)
 {
     (void)pThis;
     UCOLOG("[UCOnline2] TerminateGameConnection emulated for %u:%u", unIPServer, usPortServer);
 }
 
-static EBeginAuthSessionResult S_CALLTYPE Hooked_BeginAuthSession(void* pThis, const void* pAuthTicket,
+static EBeginAuthSessionResult UCO_THISCALL Hooked_BeginAuthSession(void* pThis UCO_EDX, const void* pAuthTicket,
                                                                   int cbAuthTicket, CSteamID steamID)
 {
     // Accept, then answer the ValidateAuthTicketResponse_t the caller waits on;
@@ -1906,13 +1907,13 @@ static EBeginAuthSessionResult S_CALLTYPE Hooked_BeginAuthSession(void* pThis, c
     return k_EBeginAuthSessionResultOK;
 }
 
-static void S_CALLTYPE Hooked_EndAuthSession(void* pThis, CSteamID steamID)
+static void UCO_THISCALL Hooked_EndAuthSession(void* pThis UCO_EDX, CSteamID steamID)
 {
     UCOLOG("[UCOnline2] EndAuthSession emulated for %llu",
         (unsigned long long)steamID.ConvertToUint64());
 }
 
-static void S_CALLTYPE Hooked_CancelAuthTicket(void* pThis, HAuthTicket hAuthTicket)
+static void UCO_THISCALL Hooked_CancelAuthTicket(void* pThis UCO_EDX, HAuthTicket hAuthTicket)
 {
     UCOLOG("[UCOnline2] CancelAuthTicket emulated for handle=%u", hAuthTicket);
 }
@@ -2055,51 +2056,51 @@ void UcoInstallUserAuthHooks(void* pIface, const char* ver)
 // The detours never call the original: with LocalSaves on, the local store IS
 // the storage. UGC/workshop slots are left alone and still reach real Steam.
 // ------------------------------------------------------------
-static bool S_CALLTYPE Hooked_RS_FileWrite(void*, const char* f, const void* p, int32 n)
+static bool UCO_THISCALL Hooked_RS_FileWrite(void* UCO_EDX, const char* f, const void* p, int32 n)
 { return UcoCloudEmu::FileWrite(f, p, n); }
-static int32 S_CALLTYPE Hooked_RS_FileRead(void*, const char* f, void* p, int32 n)
+static int32 UCO_THISCALL Hooked_RS_FileRead(void* UCO_EDX, const char* f, void* p, int32 n)
 { return UcoCloudEmu::FileRead(f, p, n); }
-static SteamAPICall_t S_CALLTYPE Hooked_RS_FileWriteAsync(void*, const char* f, const void* p, uint32 n)
+static SteamAPICall_t UCO_THISCALL Hooked_RS_FileWriteAsync(void* UCO_EDX, const char* f, const void* p, uint32 n)
 { return UcoCloudEmu::FileWriteAsync(f, p, n); }
-static SteamAPICall_t S_CALLTYPE Hooked_RS_FileReadAsync(void*, const char* f, uint32 off, uint32 n)
+static SteamAPICall_t UCO_THISCALL Hooked_RS_FileReadAsync(void* UCO_EDX, const char* f, uint32 off, uint32 n)
 { return UcoCloudEmu::FileReadAsync(f, off, n); }
-static bool S_CALLTYPE Hooked_RS_FileReadAsyncComplete(void*, SteamAPICall_t h, void* p, uint32 n)
+static bool UCO_THISCALL Hooked_RS_FileReadAsyncComplete(void* UCO_EDX, SteamAPICall_t h, void* p, uint32 n)
 { return UcoCloudEmu::FileReadAsyncComplete(h, p, n); }
-static bool S_CALLTYPE Hooked_RS_FileForget(void*, const char* f)
+static bool UCO_THISCALL Hooked_RS_FileForget(void* UCO_EDX, const char* f)
 { return UcoCloudEmu::FileForget(f); }
-static bool S_CALLTYPE Hooked_RS_FileDelete(void*, const char* f)
+static bool UCO_THISCALL Hooked_RS_FileDelete(void* UCO_EDX, const char* f)
 { return UcoCloudEmu::FileDelete(f); }
-static bool S_CALLTYPE Hooked_RS_SetSyncPlatforms(void*, const char*, ERemoteStoragePlatform)
+static bool UCO_THISCALL Hooked_RS_SetSyncPlatforms(void* UCO_EDX, const char*, ERemoteStoragePlatform)
 { return true; }
-static UGCFileWriteStreamHandle_t S_CALLTYPE Hooked_RS_FileWriteStreamOpen(void*, const char* f)
+static UGCFileWriteStreamHandle_t UCO_THISCALL Hooked_RS_FileWriteStreamOpen(void* UCO_EDX, const char* f)
 { return UcoCloudEmu::FileWriteStreamOpen(f); }
-static bool S_CALLTYPE Hooked_RS_FileWriteStreamWriteChunk(void*, UGCFileWriteStreamHandle_t h, const void* p, int32 n)
+static bool UCO_THISCALL Hooked_RS_FileWriteStreamWriteChunk(void* UCO_EDX, UGCFileWriteStreamHandle_t h, const void* p, int32 n)
 { return UcoCloudEmu::FileWriteStreamWriteChunk(h, p, n); }
-static bool S_CALLTYPE Hooked_RS_FileWriteStreamClose(void*, UGCFileWriteStreamHandle_t h)
+static bool UCO_THISCALL Hooked_RS_FileWriteStreamClose(void* UCO_EDX, UGCFileWriteStreamHandle_t h)
 { return UcoCloudEmu::FileWriteStreamClose(h); }
-static bool S_CALLTYPE Hooked_RS_FileWriteStreamCancel(void*, UGCFileWriteStreamHandle_t h)
+static bool UCO_THISCALL Hooked_RS_FileWriteStreamCancel(void* UCO_EDX, UGCFileWriteStreamHandle_t h)
 { return UcoCloudEmu::FileWriteStreamCancel(h); }
-static bool S_CALLTYPE Hooked_RS_FileExists(void*, const char* f)
+static bool UCO_THISCALL Hooked_RS_FileExists(void* UCO_EDX, const char* f)
 { return UcoCloudEmu::FileExists(f); }
-static bool S_CALLTYPE Hooked_RS_FilePersisted(void*, const char* f)
+static bool UCO_THISCALL Hooked_RS_FilePersisted(void* UCO_EDX, const char* f)
 { return UcoCloudEmu::FilePersisted(f); }
-static int32 S_CALLTYPE Hooked_RS_GetFileSize(void*, const char* f)
+static int32 UCO_THISCALL Hooked_RS_GetFileSize(void* UCO_EDX, const char* f)
 { return UcoCloudEmu::GetFileSize(f); }
-static int64 S_CALLTYPE Hooked_RS_GetFileTimestamp(void*, const char* f)
+static int64 UCO_THISCALL Hooked_RS_GetFileTimestamp(void* UCO_EDX, const char* f)
 { return UcoCloudEmu::GetFileTimestamp(f); }
-static ERemoteStoragePlatform S_CALLTYPE Hooked_RS_GetSyncPlatforms(void*, const char*)
+static ERemoteStoragePlatform UCO_THISCALL Hooked_RS_GetSyncPlatforms(void* UCO_EDX, const char*)
 { return k_ERemoteStoragePlatformAll; }
-static int32 S_CALLTYPE Hooked_RS_GetFileCount(void*)
+static int32 UCO_THISCALL Hooked_RS_GetFileCount(void* UCO_EDX)
 { return UcoCloudEmu::GetFileCount(); }
-static const char* S_CALLTYPE Hooked_RS_GetFileNameAndSize(void*, int i, int32* pSize)
+static const char* UCO_THISCALL Hooked_RS_GetFileNameAndSize(void* UCO_EDX, int i, int32* pSize)
 { return UcoCloudEmu::GetFileNameAndSize(i, pSize); }
-static bool S_CALLTYPE Hooked_RS_GetQuota(void*, uint64* pTotal, uint64* pAvail)
+static bool UCO_THISCALL Hooked_RS_GetQuota(void* UCO_EDX, uint64* pTotal, uint64* pAvail)
 { return UcoCloudEmu::GetQuota(pTotal, pAvail); }
-static bool S_CALLTYPE Hooked_RS_IsCloudEnabled(void*)
+static bool UCO_THISCALL Hooked_RS_IsCloudEnabled(void* UCO_EDX)
 { return UcoCloudEmu::IsCloudEnabled(); }
 // Deliberately does nothing: forwarding would flip the real Steam Cloud setting
 // for Spacewar, outside this game and permanently.
-static void S_CALLTYPE Hooked_RS_SetCloudEnabledForApp(void*, bool) {}
+static void UCO_THISCALL Hooked_RS_SetCloudEnabledForApp(void* UCO_EDX, bool) {}
 
 struct UcoRemoteStorageLayout
 {
@@ -2137,18 +2138,6 @@ void UcoInstallRemoteStorageHooks(void* pIface, const char* ver)
     if (!UcoCloudEmu::Enabled() || !pIface || !ver)
         return;
 
-#if defined(_M_IX86)
-    // These interface methods are __thiscall on x86 (this in ECX) but the
-    // detours above are __cdecl, so every argument would land one slot off --
-    // see the same open bug on the DLC/auth hooks. A wrong bool there is a
-    // cosmetic glitch; here it would write a corrupt save, so 32-bit games get
-    // only the flat-export path (which passes instancePtr explicitly and is
-    // unaffected). That covers Steamworks.NET and most 32-bit Unity titles.
-    (void)ver;
-    UCOLOG("[UCOnline2] LocalSaves: skipping RemoteStorage vtable hooks on x86 "
-           "(calling convention); the flat SteamAPI_* exports still go local");
-    return;
-#else
 
     UcoRemoteStorageLayout L = {};
     if (!UcoRemoteStorageLayoutFor(ver, L))
@@ -2168,13 +2157,6 @@ void UcoInstallRemoteStorageHooks(void* pIface, const char* ver)
             return;
     if (s_seenCount < (int)(sizeof(s_seen) / sizeof(s_seen[0])))
         s_seen[s_seenCount++] = (void*)vt;
-
-    // Pull any existing save out of the spoofed app's cloud bucket FIRST --
-    // after the hooks are on, this interface just reads the local store back.
-    UcoCloudEmu::ImportFromSteam(pIface,
-        (UcoCloudEmu::PfnGetFileCount)vt[L.count],
-        (UcoCloudEmu::PfnGetFileNameAndSize)vt[L.nameAndSize],
-        (UcoCloudEmu::PfnFileRead)vt[L.read]);
 
     MH_Initialize();
 
@@ -2206,14 +2188,23 @@ void UcoInstallRemoteStorageHooks(void* pIface, const char* ver)
     };
 
     int ok = 0, applicable = 0;
+    void *srcCount = nullptr, *srcNameAndSize = nullptr, *srcRead = nullptr, *srcTimestamp = nullptr;
     for (const Item& it : items)
     {
         if (it.index < 0)                          // method absent in this version
             continue;
         ++applicable;
         void* target = vt[it.index];
-        void* dummyOriginal = nullptr;             // detours never call through
-        MH_STATUS st = MH_CreateHook(target, it.detour, &dummyOriginal);
+        void* original = nullptr;
+        MH_STATUS st = MH_CreateHook(target, it.detour, &original);
+        // The detours never call through, but the on-demand save import does: it
+        // reads the spoofed app's real bucket through these three trampolines.
+        if (st == MH_OK) {
+            if (it.index == L.count)       srcCount = original;
+            if (it.index == L.nameAndSize) srcNameAndSize = original;
+            if (it.index == L.read)        srcRead = original;
+            if (it.index == L.timestamp)   srcTimestamp = original;
+        }
         if (st == MH_ERROR_ALREADY_CREATED)        // shared impl across versions
         {
             ++ok;
@@ -2226,9 +2217,15 @@ void UcoInstallRemoteStorageHooks(void* pIface, const char* ver)
                 ver, it.name, it.index, st);
     }
 
+    UcoCloudEmu::SetSource(pIface,
+        (UcoCloudEmu::PfnGetFileCount)srcCount,
+        (UcoCloudEmu::PfnGetFileNameAndSize)srcNameAndSize,
+        (UcoCloudEmu::PfnFileRead)srcRead,
+        (UcoCloudEmu::PfnGetFileTimestamp)srcTimestamp);
+
     UCOLOG("[UCOnline2] LocalSaves: %d/%d RemoteStorage hooks installed on %s",
         ok, applicable, ver);
-#endif
+
 }
 
 void InstallSteamSpoofHooks()
@@ -2269,21 +2266,15 @@ void InstallSteamSpoofHooks()
     //   7:BIsDlcInstalled        8:GetEarliestPurchaseUnixTime
     //   9:BIsSubscribedFromFreeWeekend               10:GetDLCCount
     //  11:BGetDLCDataByIndex    12:InstallDLC        13:UninstallDLC
-    // ...and that pin is exactly what [Settings] Client breaks. A game pinned to
-    // an old SteamClient asks for old interfaces too (Rivals of Aether takes
-    // STEAMAPPS_INTERFACE_VERSION007), which is a different object with a
-    // different layout from the 008 we hook by index. These are inline hooks on
-    // the function bodies, so the old-version caller still lands in them, and we
-    // then hand a v007 `this` to the v008 implementation -- which faults inside
-    // steamclient. Skip the hooks in that case: losing DLC unlocking is a far
-    // better outcome than crashing the game mid-session.
-    if (g_LegacyClientVersion[0] && (bSpoofAppId || UcoDlcStore::Active()))
-    {
-        UCOLOG("[UCOnline2] ISteamApps DLC hooks skipped: Client=%s means the game "
-               "uses an older ISteamApps whose vtable does not match ours",
-               g_LegacyClientVersion);
-    }
-    else if ((bSpoofAppId || UcoDlcStore::Active()) && g_ClientCtx.SteamApps())
+    // A game pinned to an old SteamClient ([Settings] Client, e.g. Rivals of
+    // Aether on STEAMAPPS_INTERFACE_VERSION007) still works with these: they are
+    // inline hooks on the method BODIES and pass `this` through untouched, so an
+    // old-version caller either lands in a body that expects its own `this`, or
+    // in a different body we never hooked. v1.19.8 skipped the hooks under
+    // Client= after Rivals faulted in steamclient with ECX = 0 -- that was the
+    // x86 calling-convention bug (detours were __cdecl, see UCO_THISCALL in
+    // globals.h), not a layout mismatch, so the skip is gone.
+    if ((bSpoofAppId || UcoDlcStore::Active()) && g_ClientCtx.SteamApps())
     {
         void** appsVT = *reinterpret_cast<void***>(g_ClientCtx.SteamApps());
 

@@ -29,10 +29,14 @@
 //
 //          <game folder>\uco_cloud\
 //
-// Existing saves are imported once from real Steam's 480 bucket on the first run
-// (see ImportFromSteam) -- copied, never moved, so the originals stay put. That
-// bucket is shared, so the import can pull in a file belonging to another game;
-// harmless (this game only ever asks for its own) and better than stranding a save.
+// Existing saves come across from real Steam's 480 bucket ON DEMAND (see
+// PullIfNeeded): a file is copied the first time THIS game READS it, never in
+// bulk. Exists/size/timestamp are answered from the bucket's metadata without
+// copying -- games like RoR2 list the folder and timestamp every entry, so
+// treating a timestamp query as "wanted" still dragged foreign saves in. That bucket is shared by every UCO2 game, so a bulk copy dragged
+// other games' saves into this folder. Copied, never moved -- the originals stay.
+// uco_cloud\.uco_known records every name the game has written, deleted or pulled,
+// so a save the game deleted is not resurrected from the bucket next launch.
 //
 // Workshop/UGC is deliberately NOT emulated -- it is a different system that
 // needs a real server, and a bad fake is worse than passthrough.
@@ -49,12 +53,12 @@
 #include <vector>
 #include <string>
 #include <mutex>
+#include <set>
 
 namespace UcoCloudEmu {
 
     static std::recursive_mutex s_lock;
     static bool s_enabled = false;
-    static bool s_imported = false;
     static std::string s_root;                 // <game>\uco_cloud  (no trailing slash)
 
     // Enumeration cache: GetFileNameAndSize hands back a const char* the game may
@@ -89,6 +93,7 @@ namespace UcoCloudEmu {
         if (rel == ".." || rel.find("..\\") != std::string::npos) return false;
         if (rel.size() >= 3 && rel.compare(rel.size() - 3, 3, "\\..") == 0) return false;
         if (rel.size() > 1 && rel[1] == ':') return false;      // absolute path
+        if (_stricmp(rel.c_str(), ".uco_known") == 0) return false; // our manifest
         out = s_root + "\\" + rel;
         return true;
     }
@@ -124,6 +129,136 @@ namespace UcoCloudEmu {
         return ok;
     }
 
+    // --- on-demand import from the spoofed app's bucket -----------------------
+
+    // Raw signatures of the REAL methods, called through MinHook trampolines (the
+    // vtable slots themselves now lead to our detours). UCO_THISCALL: these are
+    // C++ virtuals, __thiscall on x86.
+    typedef int32       (UCO_THISCALL *PfnGetFileCount)(void* UCO_EDX);
+    typedef const char* (UCO_THISCALL *PfnGetFileNameAndSize)(void* UCO_EDX, int, int32*);
+    typedef int32       (UCO_THISCALL *PfnFileRead)(void* UCO_EDX, const char*, void*, int32);
+    typedef int64       (UCO_THISCALL *PfnGetFileTimestamp)(void* UCO_EDX, const char*);
+
+    static void*                 s_srcIface = nullptr;
+    static PfnGetFileCount       s_srcCount = nullptr;
+    static PfnGetFileNameAndSize s_srcNameAndSize = nullptr;
+    static PfnFileRead           s_srcRead = nullptr;
+    static PfnGetFileTimestamp   s_srcTimestamp = nullptr;   // optional
+    static bool                  s_srcIndexed = false;
+    // Key(name) -> { name as Steam spells it, size }
+    static std::map<std::string, std::pair<std::string, int32>> s_srcFiles;
+    static std::set<std::string> s_known;      // .uco_known: names the game has owned
+    static std::set<std::string> s_logged;     // one log line per name per session
+
+    // Steam names compare case-insensitively and with either slash.
+    inline std::string Key(const char* name) {
+        std::string k(name ? name : "");
+        for (char& c : k) { if (c == '\\') c = '/'; c = (char)tolower((unsigned char)c); }
+        while (!k.empty() && k[0] == '/') k.erase(0, 1);
+        return k;
+    }
+
+    inline std::string ManifestPath() { return s_root + "\\.uco_known"; }
+
+    inline void LoadManifest() {
+        FILE* f = nullptr; fopen_s(&f, ManifestPath().c_str(), "rb");
+        if (!f) return;
+        char line[1024];
+        while (fgets(line, sizeof(line), f)) {
+            size_t n = strlen(line);
+            while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+            if (n) s_known.insert(line);
+        }
+        fclose(f);
+    }
+
+    // Mark a name as this game's: from now on its absence locally is the truth,
+    // never a cue to fetch it from the bucket.
+    inline void Remember(const std::string& key) {
+        if (key.empty() || !s_known.insert(key).second) return;
+        FILE* f = nullptr; fopen_s(&f, ManifestPath().c_str(), "ab");
+        if (!f) return;
+        fprintf(f, "%s\n", key.c_str());
+        fclose(f);
+    }
+
+    // Handed the trampolines once the RemoteStorage hooks are in. First one wins:
+    // every interface version reads the same bucket.
+    inline void SetSource(void* pIface, PfnGetFileCount pfnCount,
+        PfnGetFileNameAndSize pfnNameAndSize, PfnFileRead pfnRead,
+        PfnGetFileTimestamp pfnTimestamp = nullptr)
+    {
+        std::lock_guard<std::recursive_mutex> g(s_lock);
+        if (s_srcIface || !pIface || !pfnCount || !pfnNameAndSize || !pfnRead) return;
+        s_srcIface = pIface; s_srcCount = pfnCount;
+        s_srcNameAndSize = pfnNameAndSize; s_srcRead = pfnRead;
+        s_srcTimestamp = pfnTimestamp;
+    }
+
+    // Lazily list what is in the bucket -- names and sizes only, nothing copied.
+    inline void IndexSource() {
+        if (s_srcIndexed || !s_srcIface) return;
+        s_srcIndexed = true;
+        int32 count = s_srcCount(s_srcIface UCO_EDX_ARG);
+        for (int32 i = 0; i < count; ++i) {
+            int32 size = 0;
+            const char* name = s_srcNameAndSize(s_srcIface UCO_EDX_ARG, (int)i, &size);
+            if (!name || !name[0] || size < 0) continue;
+            s_srcFiles[Key(name)] = { std::string(name), size };
+        }
+        if (count > 0)
+            UCOLOG("[UCOnline2] LocalSaves: the spoofed app's cloud folder holds %d file(s) "
+                "(shared by every UCO2 game) -- copying only the ones this game asks for", count);
+    }
+
+    inline void Note(const std::string& key, const char* op, const char* name, const char* outcome) {
+        if (s_logged.insert(key + "|" + op).second)
+            UCOLOG("[UCOnline2] LocalSaves: game %s '%s' -> %s", op, name, outcome);
+    }
+
+    // A file still sitting only in the bucket that this game has never owned:
+    // visible to exists/size/timestamp/listing, copied only when read.
+    inline const std::pair<std::string, int32>* BucketOnly(const std::string& key, const std::string& full) {
+        if (GetFileAttributesA(full.c_str()) != INVALID_FILE_ATTRIBUTES) return nullptr;
+        if (s_known.count(key)) return nullptr;
+        IndexSource();
+        auto it = s_srcFiles.find(key);
+        return it == s_srcFiles.end() ? nullptr : &it->second;
+    }
+
+    // Called on a READ. If the game reads a file we do not hold, and it has never
+    // been this game's, fetch it from the bucket so an existing save is not
+    // stranded. Logs the first access of each name.
+    inline void PullIfNeeded(const char* name, const char* op) {
+        std::lock_guard<std::recursive_mutex> g(s_lock);
+        std::string full;
+        if (!ResolvePath(name, full)) return;
+        const std::string key = Key(name);
+
+        if (GetFileAttributesA(full.c_str()) != INVALID_FILE_ATTRIBUTES) { Note(key, op, name, "local copy"); return; }
+        if (s_known.count(key)) { Note(key, op, name, "absent (deleted by the game earlier)"); return; }
+        const auto* src = BucketOnly(key, full);
+        if (!src) { Note(key, op, name, "absent (new file)"); return; }
+
+        std::vector<uint8_t> buf((size_t)src->second);
+        int32 got = buf.empty() ? 0
+            : s_srcRead(s_srcIface UCO_EDX_ARG, src->first.c_str(), buf.data(), (int32)buf.size());
+        if (got < 0) got = 0;
+        if (WriteWholeFile(full, buf.data(), (size_t)got)) {
+            Remember(key);
+            char msg[160];
+            sprintf_s(msg, "imported %d bytes from the spoofed app's cloud folder (original left in place)", got);
+            Note(key, op, name, msg);
+        }
+    }
+
+    // Metadata queries: log what the game looked at, copy nothing.
+    inline void NoteMeta(const char* name, const char* op, const std::string& key, const std::string& full) {
+        if (GetFileAttributesA(full.c_str()) != INVALID_FILE_ATTRIBUTES) Note(key, op, name, "local copy");
+        else if (BucketOnly(key, full)) Note(key, op, name, "only in the spoofed app's cloud folder (not copied; copied if the game reads it)");
+        else Note(key, op, name, "absent");
+    }
+
     // --- setup ----------------------------------------------------------------
 
     // iniPath is <game>\union-crax.ini; the store goes beside it. Deliberately NOT
@@ -137,55 +272,10 @@ namespace UcoCloudEmu {
         std::lock_guard<std::recursive_mutex> g(s_lock);
         s_root = dir + "\\uco_cloud";
         CreateDirectoryA(s_root.c_str(), nullptr);
+        LoadManifest();
         s_enabled = true;
         UCOLOG("[UCOnline2] LocalSaves: Steam Cloud reported OFF; ISteamRemoteStorage "
             "served from %s", s_root.c_str());
-    }
-
-    // Copy anything already sitting in the spoofed app's cloud bucket into the
-    // local store, so an existing save is not stranded the first time LocalSaves
-    // is on. Never deletes from Steam -- if this misfires the original is there.
-    //
-    // Called by UcoInstallRemoteStorageHooks BEFORE it hooks the interface, and
-    // through RAW VTABLE SLOTS rather than the C++ type: the object may be an
-    // older interface version whose layout does not match our SDK header, and
-    // once the hooks are on, reading through it would just read this store back.
-    typedef int32       (S_CALLTYPE *PfnGetFileCount)(void*);
-    typedef const char* (S_CALLTYPE *PfnGetFileNameAndSize)(void*, int, int32*);
-    typedef int32       (S_CALLTYPE *PfnFileRead)(void*, const char*, void*, int32);
-
-    inline void ImportFromSteam(void* pIface, PfnGetFileCount pfnCount,
-        PfnGetFileNameAndSize pfnNameAndSize, PfnFileRead pfnRead)
-    {
-        std::lock_guard<std::recursive_mutex> g(s_lock);
-        if (!s_enabled || s_imported) return;
-        s_imported = true;
-        if (!pIface || !pfnCount || !pfnNameAndSize || !pfnRead) return;
-
-        int32 count = pfnCount(pIface);
-        if (count <= 0) return;
-
-        int copied = 0, skipped = 0;
-        for (int32 i = 0; i < count; ++i) {
-            int32 size = 0;
-            const char* name = pfnNameAndSize(pIface, (int)i, &size);
-            if (!name || !name[0] || size < 0) continue;
-            std::string full;
-            if (!ResolvePath(name, full)) continue;
-            if (GetFileAttributesA(full.c_str()) != INVALID_FILE_ATTRIBUTES) { ++skipped; continue; }
-            std::vector<uint8_t> buf((size_t)size);
-            int32 got = size ? pfnRead(pIface, name, buf.data(), size) : 0;
-            if (got < 0) continue;
-            if (WriteWholeFile(full, buf.data(), (size_t)got)) {
-                ++copied;
-                UCOLOG("[UCOnline2] LocalSaves: imported '%s' (%d bytes) from the "
-                    "spoofed app's cloud folder", name, got);
-            }
-        }
-        if (copied || skipped)
-            UCOLOG("[UCOnline2] LocalSaves: import done -- %d copied, %d already local "
-                "(originals left untouched in the folder for the spoofed AppId)",
-                copied, skipped);
     }
 
     // --- file operations ------------------------------------------------------
@@ -194,14 +284,18 @@ namespace UcoCloudEmu {
         std::lock_guard<std::recursive_mutex> g(s_lock);
         std::string full;
         if (!ResolvePath(name, full)) return false;
+        const std::string key = Key(name);
+        NoteMeta(name, "checked", key, full);
         DWORD attr = GetFileAttributesA(full.c_str());
-        return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+        if (attr != INVALID_FILE_ATTRIBUTES) return !(attr & FILE_ATTRIBUTE_DIRECTORY);
+        return BucketOnly(key, full) != nullptr;
     }
 
     inline bool FileWrite(const char* name, const void* data, int32 cub) {
         std::lock_guard<std::recursive_mutex> g(s_lock);
         std::string full;
         if (!ResolvePath(name, full) || cub < 0) return false;
+        Remember(Key(name));
         return WriteWholeFile(full, data, (size_t)cub);
     }
 
@@ -209,6 +303,7 @@ namespace UcoCloudEmu {
         std::lock_guard<std::recursive_mutex> g(s_lock);
         std::string full;
         if (!ResolvePath(name, full) || !data || cubToRead <= 0) return 0;
+        PullIfNeeded(name, "read");
         std::vector<uint8_t> buf;
         if (!ReadWholeFile(full, buf)) return 0;
         int32 n = (int32)buf.size() < cubToRead ? (int32)buf.size() : cubToRead;
@@ -220,7 +315,16 @@ namespace UcoCloudEmu {
         std::lock_guard<std::recursive_mutex> g(s_lock);
         std::string full;
         if (!ResolvePath(name, full)) return false;
-        return DeleteFileA(full.c_str()) != 0;
+        const std::string key = Key(name);
+        bool existed = DeleteFileA(full.c_str()) != 0;
+        if (!existed && !s_known.count(key)) {
+            // Still only in the bucket: "deleting" it means never importing it.
+            IndexSource();
+            existed = s_srcFiles.count(key) != 0;
+        }
+        Remember(key);
+        Note(key, "deleted", name, existed ? "removed" : "nothing to remove");
+        return existed;
     }
 
     // FileForget means "stop syncing, keep the local copy". With nothing syncing,
@@ -231,17 +335,25 @@ namespace UcoCloudEmu {
         std::lock_guard<std::recursive_mutex> g(s_lock);
         std::string full;
         if (!ResolvePath(name, full)) return 0;
+        const std::string key = Key(name);
+        NoteMeta(name, "sized", key, full);
         WIN32_FILE_ATTRIBUTE_DATA fad{};
-        if (!GetFileAttributesExA(full.c_str(), GetFileExInfoStandard, &fad)) return 0;
-        return (int32)fad.nFileSizeLow;
+        if (GetFileAttributesExA(full.c_str(), GetFileExInfoStandard, &fad)) return (int32)fad.nFileSizeLow;
+        const auto* src = BucketOnly(key, full);
+        return src ? src->second : 0;
     }
 
     inline int64 GetFileTimestamp(const char* name) {
         std::lock_guard<std::recursive_mutex> g(s_lock);
         std::string full;
         if (!ResolvePath(name, full)) return 0;
+        const std::string key = Key(name);
+        NoteMeta(name, "timestamped", key, full);
         WIN32_FILE_ATTRIBUTE_DATA fad{};
-        if (!GetFileAttributesExA(full.c_str(), GetFileExInfoStandard, &fad)) return 0;
+        if (!GetFileAttributesExA(full.c_str(), GetFileExInfoStandard, &fad)) {
+            const auto* src = BucketOnly(key, full);
+            return (src && s_srcTimestamp) ? s_srcTimestamp(s_srcIface UCO_EDX_ARG, src->first.c_str()) : 0;
+        }
         ULARGE_INTEGER ul{};
         ul.LowPart = fad.ftLastWriteTime.dwLowDateTime;
         ul.HighPart = fad.ftLastWriteTime.dwHighDateTime;
@@ -257,6 +369,7 @@ namespace UcoCloudEmu {
         if (h == INVALID_HANDLE_VALUE) return;
         do {
             if (strcmp(ffd.cFileName, ".") == 0 || strcmp(ffd.cFileName, "..") == 0) continue;
+            if (prefix.empty() && _stricmp(ffd.cFileName, ".uco_known") == 0) continue;
             std::string rel = prefix.empty() ? std::string(ffd.cFileName)
                                              : prefix + "/" + ffd.cFileName;
             if (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
@@ -270,7 +383,17 @@ namespace UcoCloudEmu {
     inline int32 GetFileCount() {
         std::lock_guard<std::recursive_mutex> g(s_lock);
         s_listing.clear();
-        if (s_enabled) ScanInto(s_root, "");
+        if (!s_enabled) return 0;
+        ScanInto(s_root, "");
+        // Also list bucket files this game has never owned, so a save-slot screen
+        // finds an existing save on the first run. Listing copies nothing; the
+        // file comes across only when the game then reads it.
+        IndexSource();
+        std::set<std::string> local;
+        for (auto& e : s_listing) local.insert(Key(e.first.c_str()));
+        for (auto& e : s_srcFiles)
+            if (!local.count(e.first) && !s_known.count(e.first))
+                s_listing.emplace_back(e.second.first, e.second.second);
         return (int32)s_listing.size();
     }
 
@@ -334,6 +457,7 @@ namespace UcoCloudEmu {
         std::lock_guard<std::recursive_mutex> g(s_lock);
         std::string full;
         std::vector<uint8_t> buf;
+        PullIfNeeded(name, "read");
         bool ok = ResolvePath(name, full) && ReadWholeFile(full, buf);
 
         std::vector<uint8_t> slice;
@@ -392,6 +516,7 @@ namespace UcoCloudEmu {
         std::lock_guard<std::recursive_mutex> g(s_lock);
         std::string full;
         if (!ResolvePath(name, full)) return k_UGCFileStreamHandleInvalid;
+        Remember(Key(name));
         UGCFileWriteStreamHandle_t h = s_nextStream++;
         s_streams[h] = { full, {} };
         return h;
