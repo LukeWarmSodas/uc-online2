@@ -112,6 +112,10 @@ public static partial class ConfigBuilder
             // vs KeepGameApp choice above, so written for either.
             if (options.EosNoPresence)
                 output.AppendLine("NoPresence=1");
+            if (options.EosAnonAuth)
+                output.AppendLine("AnonAuth=1");
+            if (options.EosSteamAccounts)
+                output.AppendLine("SteamAccounts=1");
             if (options.EosVerboseLog)
                 output.AppendLine("VerboseLog=1");
             output.AppendLine($"DisplayName={SingleLine(options.DisplayName)}");

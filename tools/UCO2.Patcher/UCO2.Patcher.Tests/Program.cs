@@ -32,6 +32,7 @@ internal static class Program
             TestChangelogSelection();
             TestSettingsFlagsAndManualDlc(root);
             TestEosNoPresenceConfig(root);
+            TestEosAnonymousAccountConfig(root);
             TestPhotonKeepGameAppConfig(root);
             TestPhotonVerboseConfig(root);
             TestAdvancedAndProxyConfig(root);
@@ -211,6 +212,26 @@ internal static class Program
         };
         True(!ConfigBuilder.Build(game, off).Contains("NoPresence"),
             "NoPresence absent when the flag is off");
+        passed++;
+    }
+
+    // [EOS] AnonAuth / SteamAccounts: each written only when its own flag is set.
+    private static void TestEosAnonymousAccountConfig(string root)
+    {
+        GameScanResult game = FakeGame(root);
+        string Build(bool anon, bool steam) => ConfigBuilder.Build(game, new PatchOptions
+        {
+            OriginalAppId = 123,
+            InstallOverlayProxy = false,
+            InstallEos = true,
+            EosKeepGameApp = true,
+            EosAnonAuth = anon,
+            EosSteamAccounts = steam,
+        });
+        string anonOnly = Build(true, false), steamOnly = Build(false, true), off = Build(false, false);
+        True(anonOnly.Contains("AnonAuth=1") && !anonOnly.Contains("SteamAccounts"), "AnonAuth written alone");
+        True(steamOnly.Contains("SteamAccounts=1") && !steamOnly.Contains("AnonAuth"), "SteamAccounts written alone");
+        True(!off.Contains("AnonAuth") && !off.Contains("SteamAccounts"), "both absent when off");
         passed++;
     }
 

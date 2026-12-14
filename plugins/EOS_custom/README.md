@@ -74,6 +74,8 @@ The plugin has to log in against *some* Epic app. There are three choices, and t
 | `DisplayName` | `Player` | Name attached to the anonymous Device ID identity. Give each player a different one. |
 | `KeepGameApp` | `0` | Don't redirect; anonymously log into the **game's own** Epic app. Wins over the ids above. |
 | `NoPresence` | `0` | For games whose lobbies demand a real linked-platform identity. Forces `bPresenceEnabled=false` on every lobby create/join **and** disables the EOS integrated platform. Symptom it fixes: `Cannot create Lobby, user permissions do not allow it` / `ValidateUserPlatformLoginStatus ... is invalid`. |
+| `AnonAuth` | `0` | For games that log in to an **Epic account** (`EOS_Auth_Login`) before EOS Connect, e.g. Risk of Rain 2. If that login fails, the plugin reports a placeholder account so the game carries on to the Connect login, which is anonymised as usual. Symptom it fixes: `EOS_Auth_ExternalAuthInvalid`, then `LocalUserId ... is not a valid Product User ID`, with no `EOS_Connect_Login` line in the log. Epic friends, presence and overlay invites do not work on the placeholder. A genuine Epic login is left alone when `KeepGameApp=1`. |
+| `SteamAccounts` | `0` | For games that ask Epic which **Steam account** a player has, e.g. Absolum. Anonymous players have none, so the plugin reports one for them. Symptom it fixes: the lobby opens and the other player joins, then drops (`Missing StoreID for user` in Absolum's `-console` output). Every player needs it. Only your own SteamID is real; other players get a made-up one, which is fine for games that share the real id through the lobby. |
 | `VerboseLog` | `0` | Route the EOS SDK's own verbose log into `uc_online2.log`. Invaluable when bringing up a new game. |
 
 ## Setup

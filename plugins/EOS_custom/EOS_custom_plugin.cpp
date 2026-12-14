@@ -195,6 +195,10 @@ struct EosConfig
                             //   2. NULL the platform's IntegratedPlatformOptionsContainer
                             //      (the SDK's documented off switch) so the Steam<->EOS
                             //      identity validation doesn't reject the anon user.
+    bool bAnonAuth;         // [EOS] AnonAuth: the game logs in to an Epic ACCOUNT before
+                            // Connect. See eos_auth_fallback.h.
+    bool bSteamAccounts;    // [EOS] SteamAccounts: report a Steam account for anonymous
+                            // players. See eos_steam_accounts.h.
     bool bUsingBaked;       // true when the redirect creds came from the baked-in
                             // default Epic app rather than the user's own ini block.
     bool bValid;
@@ -228,6 +232,12 @@ static void LoadEosConfig()
 
     // [EOS] NoPresence=1 -> force non-presence lobbies (see field comment).
     g_Cfg.bNoPresence  = GetPrivateProfileIntA("EOS", "NoPresence", 0, ini) != 0;
+
+    // [EOS] AnonAuth=1 -> placeholder Epic account when EOS_Auth_Login fails.
+    g_Cfg.bAnonAuth    = GetPrivateProfileIntA("EOS", "AnonAuth", 0, ini) != 0;
+
+    // [EOS] SteamAccounts=1 -> anonymous players appear to have a Steam account linked.
+    g_Cfg.bSteamAccounts = GetPrivateProfileIntA("EOS", "SteamAccounts", 0, ini) != 0;
 
     // Own-app override vs baked default. If the user filled a COMPLETE [EOS] redirect
     // block, use it (bring-your-own Epic app). Otherwise fall back to the creds baked
@@ -578,6 +588,12 @@ static EOS_HPlatform __cdecl Hooked_Platform_Create(const void* Options)
     return g_orig_Platform_Create ? g_orig_Platform_Create(Options) : nullptr;
 }
 
+#include "eos_auth_fallback.h"
+
+static void* g_pSteamUser    = nullptr;   // set in UCO_PluginInit
+static void* g_pSteamFriends = nullptr;
+#include "eos_steam_accounts.h"
+
 // ------------------------------------------------------------
 // Hooked EOS_Connect_Login -- the important one. Swap the game's
 // external platform credential for an anonymous Device ID login.
@@ -610,20 +626,26 @@ static PendingLogin g_Pending = {};
 
 static void IssueDeviceIdLogin(const PendingLogin& p);   // fwd
 
-// EOS_Success (0) or EOS_DuplicateNotAllowed both mean "a device id now exists".
+// EOS_Success (0) or EOS_DuplicateNotAllowed (24) both mean "a device id now exists".
 // The result code is the first field of the callback data struct.
 static void __cdecl OnCreateDeviceIdCb(const void* Data)
 {
     int32_t rc = (Data && IsReadable(Data, sizeof(int32_t))) ? *(const int32_t*)Data : -1;
-    LOG("[EOSAuth] CreateDeviceId completed (ResultCode=%d) -- device id now exists.", rc);
-
-    InterlockedExchange(&g_bDeviceIdReady, 1);
+    if (rc == 0 || rc == 24) {
+        LOG("[EOSAuth] CreateDeviceId completed (ResultCode=%d) -- device id now exists.", rc);
+        InterlockedExchange(&g_bDeviceIdReady, 1);
+    } else {
+        // Let the next login attempt create it again. The held login still goes out
+        // below: it will fail, but the game must get its callback.
+        LOG("[EOSAuth] CreateDeviceId FAILED (ResultCode=%d) -- the Device ID login will fail too.", rc);
+        InterlockedExchange(&g_bDeviceIdRequested, 0);
+    }
 
     // Now -- and only now -- run the login we held back.
     if (g_Pending.bValid) {
         PendingLogin p = g_Pending;
         g_Pending.bValid = false;
-        LOG("[EOSAuth] Re-issuing the deferred Device ID login now that the device id exists.");
+        LOG("[EOSAuth] Re-issuing the deferred Device ID login.");
         IssueDeviceIdLogin(p);
     }
 }
@@ -691,6 +713,10 @@ static void IssueDeviceIdLogin(const PendingLogin& p)
 static void __cdecl Hooked_Connect_Login(EOS_HConnect Handle, const void* Options,
                                         void* ClientData, void* CompletionDelegate)
 {
+    if (g_Cfg.bAnonAuth || g_Cfg.bVerboseLog) {   // log how the login ends
+        ClientData         = new EosCbCtx{ ClientData, (Fn_EosCb)CompletionDelegate };
+        CompletionDelegate = (void*)&OnConnectLoginDone;
+    }
     if (Options) {
         EOS_Connect_LoginOptions* o = (EOS_Connect_LoginOptions*)Options;   // writable
 
@@ -715,6 +741,12 @@ static void __cdecl Hooked_Connect_Login(EOS_HConnect Handle, const void* Option
         LOG("[EOSAuth] EOS_Connect_Login: OptionsApiVersion=%d Credentials.Type=%d (%s) Token=%s",
             o->ApiVersion, t, ExternalCredTypeName(t),
             (o->Credentials && o->Credentials->Token) ? "(present)" : "(null)");
+
+        if (KeepRealEpicLogin(t)) {
+            LOG("[EOSAuth]   -> genuine Epic login on the game's own app -- passing through untouched.");
+            if (g_orig_Connect_Login) g_orig_Connect_Login(Handle, Options, ClientData, CompletionDelegate);
+            return;
+        }
 
         // An external platform credential (e.g. STEAM_SESSION_TICKET) is
         // validated server-side by Epic against that platform. An EMULATED
@@ -1074,6 +1106,12 @@ static bool InstallHooksLocked()
     if (g_Cfg.bNoPresence)
         InstallNoPresenceHooks(hEos);
 
+    if (g_Cfg.bAnonAuth || g_Cfg.bVerboseLog)
+        InstallAuthHooks(hEos);
+
+    if (g_Cfg.bSteamAccounts)
+        InstallSteamAccountHooks(hEos);
+
     InterlockedExchange(&g_bEosHooked, 1);
     LOG("[EOSAuth] hooks installed in %s (Platform_Create @ %p, Connect_Login @ %p).",
         eosName[0] ? eosName : "(unnamed module)", pPlatformCreate, pConnectLogin);
@@ -1130,6 +1168,8 @@ extern "C" __declspec(dllexport) int UCO_PluginInit(const UCO_PluginContext* ctx
 {
     if (!ctx || ctx->ApiVersion != UCO_PLUGIN_API_VERSION) return 1;
     g_Log = ctx->Log;
+    g_pSteamUser    = ctx->pSteamUser;
+    g_pSteamFriends = ctx->pSteamFriends;
     LOG("[EOSAuth] plugin init (host logger attached).");
     return 0;
 }
@@ -1163,9 +1203,10 @@ BOOL WINAPI DllMain(HMODULE hModule, DWORD reason, LPVOID)
             g_Cfg.ProductId[0] ? g_Cfg.ProductId : "(unset)",
             g_Cfg.ClientId[0]  ? g_Cfg.ClientId  : "(unset)",
             g_Cfg.DisplayName);
-        if (g_Cfg.bKeepGameApp || g_Cfg.bNoPresence)
-            LOG("[EOSAuth] DllMain -- flags: KeepGameApp=%d NoPresence=%d.",
-                g_Cfg.bKeepGameApp ? 1 : 0, g_Cfg.bNoPresence ? 1 : 0);
+        if (g_Cfg.bKeepGameApp || g_Cfg.bNoPresence || g_Cfg.bAnonAuth || g_Cfg.bSteamAccounts)
+            LOG("[EOSAuth] DllMain -- flags: KeepGameApp=%d NoPresence=%d AnonAuth=%d SteamAccounts=%d.",
+                g_Cfg.bKeepGameApp ? 1 : 0, g_Cfg.bNoPresence ? 1 : 0, g_Cfg.bAnonAuth ? 1 : 0,
+                g_Cfg.bSteamAccounts ? 1 : 0);
         // Arm the LoadLibrary trap RIGHT HERE, synchronously. Forever Skies
         // 1.17.1 dynamic-loads the EOS SDK and creates the platform ~400ms into
         // startup -- earlier than a freshly-CreateThread'd watcher can even get

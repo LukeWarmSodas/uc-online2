@@ -328,7 +328,10 @@ S_API HSteamUser S_CALLTYPE Steam_GetHSteamUserCurrent()
 {
 	UCOLOG("[UCOnline2] Steam_GetHSteamUserCurrent\r\n");
 
-	return ::Steam_GetHSteamUserCurrent();
+	// The user whose callback is being delivered; the client user outside of one.
+	// (This used to call itself, overflowing the stack.)
+	const HSteamUser user = GetDispatcher()->m_CurrentUser;
+	return user ? user : g_ClientUser;
 }
 
 S_API void S_CALLTYPE Steam_RegisterInterfaceFuncs(void* hModule)

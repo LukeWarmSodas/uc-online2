@@ -192,6 +192,16 @@
                                                           Click="BackendCheck_Toggled" />
                                             <TextBlock Text="Disables EOS presence &amp; the Steam&#x2194;EOS integrated platform so an anonymous login can host/join. Only for Steam+EOS games where co-op fails with a lobby-permission error."
                                                        Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0" />
+                                            <ToggleButton x:Name="EosAnonAuthCheck" Style="{StaticResource OptionToggle}" Margin="0,10,0,0"
+                                                          Content="Lobby never opens: stand in for a failed Epic account login"
+                                                          Click="BackendCheck_Toggled" />
+                                            <TextBlock Text="For games that sign in to an Epic account before going online, such as Risk of Rain 2. Epic friends and overlay invites don&#x2019;t work with it."
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0" />
+                                            <ToggleButton x:Name="EosSteamAccountsCheck" Style="{StaticResource OptionToggle}" Margin="0,10,0,0"
+                                                          Content="Friend joins, then drops: report a linked Steam account"
+                                                          Click="BackendCheck_Toggled" />
+                                            <TextBlock Text="For games that look up each player&#x2019;s Steam account through Epic, such as Absolum. Every player needs this on."
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0" />
                                             <ToggleButton x:Name="EosVerboseCheck" Style="{StaticResource OptionToggle}" Margin="0,10,0,0"
                                                           Content="Verbose EOS SDK logging" ToolTip="[EOS] VerboseLog — route the EOS SDK's full verbose log into the host log" />
                                         </StackPanel>

@@ -150,6 +150,10 @@ public sealed class PatchOptions
     // anonymous Device ID login can't satisfy: force non-presence lobbies AND disable the
     // EOS integrated platform. Applies in both KeepGameApp and redirect modes.
     public bool EosNoPresence { get; set; }
+    // [EOS] AnonAuth -- placeholder Epic account for games that need an Epic ACCOUNT login first.
+    public bool EosAnonAuth { get; set; }
+    // [EOS] SteamAccounts -- report a linked Steam account for anonymous players.
+    public bool EosSteamAccounts { get; set; }
     // [EOS] VerboseLog -- route the EOS SDK's full verbose log into the host log.
     public bool EosVerboseLog { get; set; }
     public string PlayFabTitleId { get; set; } = "";

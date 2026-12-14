@@ -3285,8 +3285,17 @@ S_API int S_CALLTYPE SteamAPI_ISteamApps_GetNumBetas(intptr_t instancePtr, int* 
 		__debugbreak();
 	return g_ClientCtx.SteamApps()->GetNumBetas(pnAvailable, pnPrivate);
 }
-S_API bool S_CALLTYPE SteamAPI_ISteamApps_GetBetaInfo(intptr_t instancePtr, int iBetaIndex, uint32* punFlags, uint32* punBuildID, char* pchBetaName, int cchBetaName, char* pchDescription, int cchDescription)
+S_API bool S_CALLTYPE SteamAPI_ISteamApps_GetBetaInfo(intptr_t instancePtr, int iBetaIndex, uint32* punFlags, uint32* punBuildID, char* pchBetaName, int cchBetaName, char* pchDescription, int cchDescription, uint32* punLastUpdated)
 {
+	// punLastUpdated exists only for callers on Apps009 (SDK 1.64+); for older ones
+	// it is whatever was in the argument slot, so it must not be read.
+	if (g_bFlatApps009 || UcoIsExactInstance(instancePtr, "STEAMAPPS_INTERFACE_VERSION009"))
+	{
+		if (void* p = UcoExactInterface(!g_bClientReady, "STEAMAPPS_INTERFACE_VERSION009"))
+			return UcoVCall<bool>(p, 31, iBetaIndex, punFlags, punBuildID, pchBetaName, cchBetaName, pchDescription, cchDescription, punLastUpdated);
+		if (punLastUpdated)
+			*punLastUpdated = 0;
+	}
 	if (g_bServerReady == true)
 	{
 		if (instancePtr == (intptr_t)g_ServerCtx.SteamApps() || g_bClientReady == false)
@@ -3613,8 +3622,28 @@ S_API EResult S_CALLTYPE SteamAPI_ISteamNetworkingSockets_SendMessageToConnectio
 	ISteamNetworkingSockets* pSteamNetworkingSockets = (ISteamNetworkingSockets*)pInterfaceAddress;
 	return pSteamNetworkingSockets->SendMessageToConnection(hConn, pData, cbData, nSendFlags, pOutMessageNumber);
 }
-S_API void S_CALLTYPE SteamAPI_ISteamNetworkingSockets_SendMessages(intptr_t instancePtr, int nMessages, SteamNetworkingMessage_t* const* pMessages, int64* pOutMessageNumberOrResult)
+S_API void S_CALLTYPE SteamAPI_ISteamNetworkingSockets_SendMessages(intptr_t instancePtr, int nMessages, SteamNetworkingMessage_t** pMessages, int64* pOutMessageNumberOrResult, bool bDeleteFailedMessages)
 {
+	// bDeleteFailedMessages exists only for callers on Sockets013 (SDK 1.65+). With
+	// false the caller frees whatever Steam leaves non-null in pMessages, and 012
+	// never nulls anything -- so those callers must reach 013 or they double-free.
+	if (g_bFlatSockets013 || UcoIsExactInstance(instancePtr, "SteamNetworkingSockets013"))
+	{
+		const bool bServer = g_bServerReady && (g_bClientReady == false
+			|| instancePtr == (intptr_t)SteamInternal_FindOrCreateGameServerInterface(g_ServerUser, STEAMNETWORKINGSOCKETS_INTERFACE_VERSION)
+			|| instancePtr == (intptr_t)UcoExactInterface(true, "SteamNetworkingSockets013"));
+		if (void* p = UcoExactInterface(bServer, "SteamNetworkingSockets013"))
+			return UcoVCall<void>(p, 12, nMessages, pMessages, pOutMessageNumberOrResult, bDeleteFailedMessages);
+		// Steam client too old for 013: 012 takes ownership of every message.
+		void* pOld = bServer
+			? SteamInternal_FindOrCreateGameServerInterface(g_ServerUser, STEAMNETWORKINGSOCKETS_INTERFACE_VERSION)
+			: SteamInternal_FindOrCreateUserInterface(g_ClientUser, STEAMNETWORKINGSOCKETS_INTERFACE_VERSION);
+		((ISteamNetworkingSockets*)pOld)->SendMessages(nMessages, pMessages, pOutMessageNumberOrResult);
+		if (!bDeleteFailedMessages)
+			for (int i = 0; i < nMessages; ++i)
+				pMessages[i] = nullptr;
+		return;
+	}
 	if (g_bServerReady == true)
 	{
 		void* pInterfaceAddress = SteamInternal_FindOrCreateGameServerInterface(g_ServerUser, STEAMNETWORKINGSOCKETS_INTERFACE_VERSION);
@@ -3681,7 +3710,7 @@ S_API bool S_CALLTYPE SteamAPI_ISteamNetworkingSockets_GetConnectionInfo(intptr_
 	ISteamNetworkingSockets* pSteamNetworkingSockets = (ISteamNetworkingSockets*)pInterfaceAddress;
 	return pSteamNetworkingSockets->GetConnectionInfo(hConn, pInfo);
 }
-S_API bool S_CALLTYPE SteamAPI_ISteamNetworkingSockets_GetConnectionRealTimeStatus(intptr_t instancePtr, HSteamNetConnection hConn, SteamNetConnectionRealTimeStatus_t* pStatus, int nLanes, SteamNetConnectionRealTimeLaneStatus_t* pLanes)
+S_API EResult S_CALLTYPE SteamAPI_ISteamNetworkingSockets_GetConnectionRealTimeStatus(intptr_t instancePtr, HSteamNetConnection hConn, SteamNetConnectionRealTimeStatus_t* pStatus, int nLanes, SteamNetConnectionRealTimeLaneStatus_t* pLanes)
 {
 	if (g_bServerReady == true)
 	{
@@ -8881,7 +8910,22 @@ S_API void S_CALLTYPE SteamAPI_SteamNetworkingIdentity_SetStadiaID(intptr_t self
 // ============================================================
 // ISteamNetworkingFakeUDPPort stub exports
 // ============================================================
-S_API void S_CALLTYPE SteamAPI_ISteamNetworkingFakeUDPPort_DestroyFakeUDPPort(intptr_t instancePtr) {}
-S_API int S_CALLTYPE SteamAPI_ISteamNetworkingFakeUDPPort_ReceiveMessages(intptr_t instancePtr, void**, int) { return 0; }
-S_API void S_CALLTYPE SteamAPI_ISteamNetworkingFakeUDPPort_ScheduleCleanup(intptr_t instancePtr) {}
-S_API void S_CALLTYPE SteamAPI_ISteamNetworkingFakeUDPPort_SendMessageToFakeIP(intptr_t instancePtr, void*, uint32, uint16) {}
+// The port object comes from ISteamNetworkingSockets::CreateFakeUDPPort, so unlike the
+// interfaces above instancePtr IS the thing to call. These were empty stubs, which
+// silently dropped all SDR FakeIP traffic.
+S_API void S_CALLTYPE SteamAPI_ISteamNetworkingFakeUDPPort_DestroyFakeUDPPort(ISteamNetworkingFakeUDPPort* self)
+{
+	self->DestroyFakeUDPPort();
+}
+S_API EResult S_CALLTYPE SteamAPI_ISteamNetworkingFakeUDPPort_SendMessageToFakeIP(ISteamNetworkingFakeUDPPort* self, const SteamNetworkingIPAddr& remoteAddress, const void* pData, uint32 cbData, int nSendFlags)
+{
+	return self->SendMessageToFakeIP(remoteAddress, pData, cbData, nSendFlags);
+}
+S_API int S_CALLTYPE SteamAPI_ISteamNetworkingFakeUDPPort_ReceiveMessages(ISteamNetworkingFakeUDPPort* self, SteamNetworkingMessage_t** ppOutMessages, int nMaxMessages)
+{
+	return self->ReceiveMessages(ppOutMessages, nMaxMessages);
+}
+S_API void S_CALLTYPE SteamAPI_ISteamNetworkingFakeUDPPort_ScheduleCleanup(ISteamNetworkingFakeUDPPort* self, const SteamNetworkingIPAddr& remoteAddress)
+{
+	self->ScheduleCleanup(remoteAddress);
+}

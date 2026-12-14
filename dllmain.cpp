@@ -35,6 +35,7 @@ void InstallEarlyAppIdHook(ISteamUtils* pUtils);
 #include "include/api/api_client.h"
 #include "include/api/api_interfaces.h"
 #include "include/api/api_interfaces_v.h"
+#include "include/api/api_newsdk.h"
 #include "include/api/api_interfaces_v_compat.h"
 #include "include/api/api_gameserver.h"
 #include "include/api/api_legacy_exports.h"
@@ -938,6 +939,7 @@ bool CCallbackDispatcher::FreeManualSynthetic()
 bool CCallbackDispatcher::DispatchToTarget(int iCallback, void* pvData, uint32 cubData,
                                            HSteamUser user, bool bServer)
 {
+	m_CurrentUser = user;   // reported by Steam_GetHSteamUserCurrent
 	CCallbackBase* target = nullptr;
 	// Request-scoped networking and ticket listeners are commonly registered
 	// alongside an older long-lived wrapper. The listener created for the active
@@ -1936,9 +1938,11 @@ static void UCO_THISCALL Hooked_CancelAuthTicket(void* pThis UCO_EDX, HAuthTicke
 //   021      3         4          13 (three args)        14     15   16
 //   022      3         4          13 (four args)         14     15   16
 //   023      3         4          13 (four args)         15     16   17
+//   024      -         -          11 (four args)         13     14   15
 //
 // 023 inserted GetAuthTicketForWebApi at 14 and pushed the rest down; 021
-// predates the networking-identity argument. Using 023 indices on a 021 object
+// predates the networking-identity argument. 024 (newer than SDK 1.65) deleted Initiate/
+// TerminateGameConnection and pulled the rest up two. Using 023 indices on a 021 object
 // would put a CancelAuthTicket detour on UserHasLicenseForApp.
 //
 // So: resolve the layout from the version string, and refuse to guess for
@@ -1965,8 +1969,11 @@ static bool UcoUserAuthLayoutFor(const char* ver, UcoUserAuthLayout& out)
     // Begin/End/Cancel down one; 021/022 predate it (webapi = -1).
     if (n == 21) { out.initiate = 3; out.terminate = 4; out.getTicket = 13; out.webapi = -1; out.begin = 14; out.end = 15; out.cancel = 16; out.ticketTakesIdentity = false; return true; }
     if (n == 22) { out.initiate = 3; out.terminate = 4; out.getTicket = 13; out.webapi = -1; out.begin = 14; out.end = 15; out.cancel = 16; out.ticketTakesIdentity = true;  return true; }
-    if (n >= 23) { out.initiate = 3; out.terminate = 4; out.getTicket = 13; out.webapi = 14; out.begin = 15; out.end = 16; out.cancel = 17; out.ticketTakesIdentity = true;  return true; }
-    return false;   // 020 and older: layouts not verified, so do not touch them
+    if (n == 23) { out.initiate = 3; out.terminate = 4; out.getTicket = 13; out.webapi = 14; out.begin = 15; out.end = 16; out.cancel = 17; out.ticketTakesIdentity = true;  return true; }
+    if (n == 24) { out.initiate = -1; out.terminate = -1; out.getTicket = 11; out.webapi = 12; out.begin = 13; out.end = 14; out.cancel = 15; out.ticketTakesIdentity = true; return true; }
+    // 020 and older, or newer than we have seen: do not touch them. This used to
+    // be `n >= 23`, which on 024 put the CancelAuthTicket detour on BIsBehindNAT.
+    return false;
 }
 
 void UcoInstallUserAuthHooks(void* pIface, const char* ver)
@@ -2117,7 +2124,7 @@ static bool UcoRemoteStorageLayoutFor(const char* ver, UcoRemoteStorageLayout& o
     if (!ver || _strnicmp(ver, kPrefix, kPrefixLen) != 0)
         return false;
     const int n = atoi(ver + kPrefixLen);
-    if (n >= 13)
+    if (n >= 13 && n <= 16)
     {
         out = { 0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12,
                 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 };
@@ -2130,7 +2137,7 @@ static bool UcoRemoteStorageLayoutFor(const char* ver, UcoRemoteStorageLayout& o
                 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 };
         return true;
     }
-    return false;   // 009 and older: layouts not verified, so do not touch them
+    return false;   // 009 and older, or newer than 016: not verified, do not touch
 }
 
 void UcoInstallRemoteStorageHooks(void* pIface, const char* ver)
@@ -2266,6 +2273,9 @@ void InstallSteamSpoofHooks()
     //   7:BIsDlcInstalled        8:GetEarliestPurchaseUnixTime
     //   9:BIsSubscribedFromFreeWeekend               10:GetDLCCount
     //  11:BGetDLCDataByIndex    12:InstallDLC        13:UninstallDLC
+    // These bodies are shared by the 004-009 objects in steamclient, so hooking
+    // ours covers a game that takes another version. Likewise GetAppID above: slot
+    // 9 on SteamUtils010 and slot 8 on SteamUtils011 are the same function.
     // A game pinned to an old SteamClient ([Settings] Client, e.g. Rivals of
     // Aether on STEAMAPPS_INTERFACE_VERSION007) still works with these: they are
     // inline hooks on the method BODIES and pass `this` through untouched, so an
