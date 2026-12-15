@@ -128,7 +128,7 @@ All keys live under `[Settings]` unless noted.
 | `EmulateTicket` | `false` | [Ticket emulation](#ticket-emulation) for peer-validated multiplayer. |
 | `PassthroughTicket` | `false` | Explicitly use genuine Steam tickets. Overrides `EmulateTicket` when both are enabled. |
 | `Client` | *(none)* | Pin the `SteamClient()` version for [old-SDK games](#old-sdk-games-client), e.g. `017`. |
-| `SDR` | `false` | [Steam Datagram Relay](#steam-datagram-relay-sdr) split context. Requires `ogAppId`. |
+| `SDR` | `false` | **Being phased out, leave off.** [Steam Datagram Relay](#steam-datagram-relay-sdr) split context. Requires `ogAppId`. |
 | `GetStubbedLol` | `false` | Patch [SteamStub](#steamstub) at runtime instead of unpacking. |
 | `LoadOverlay` | `true` | Set `no` to keep Steam's overlay renderer [out of the process](#overlay). |
 | `LogOverlay` | `no` | Write `steam_overlay.log` from the early overlay proxy. |
@@ -304,8 +304,13 @@ game id rewritten to `ogAppId`, and the DLC hooks are skipped.
 
 ### Steam Datagram Relay (SDR)
 
-Games that use SDR may need UCOnline2 to create the real Steam networking context
-before switching back to the spoofed AppId:
+> **Being phased out. Leave `SDR` off.** No known game needs it any more, and it
+> won't get further updates. It still works for now, but will be removed in a later
+> release. If a game only connects for you with SDR on, please open an issue and say
+> which one.
+
+With SDR on, UCOnline2 creates the real Steam networking context before switching
+back to the spoofed AppId:
 
 ```ini
 [Settings]
@@ -315,9 +320,10 @@ SDR=yes
 ```
 
 `SDR=yes` requires `ogAppId`. It uses the older `SteamClient017` connection path
-for compatibility, then exposes the current Steam interfaces to the game. Leave it
-disabled unless the game uses Steam Networking Sockets / SDR — it stamps the real
-AppId into the networking context, which fails for accounts that don't own the game.
+for compatibility, then exposes the current Steam interfaces to the game. It stamps
+the real AppId into the networking context, which Steam refuses for accounts that
+don't own the game; UCOnline2 then restarts the game with SDR off. A game using Steam
+Networking Sockets doesn't need this setting just because of that.
 
 ### Overlay
 
@@ -364,7 +370,7 @@ The proxy's overlay renderer is separate and still honours
 [`LoadOverlay`](#overlay), so a D3D12 title can use the proxy purely as an early
 loader with `LoadOverlay=no`.
 
-`[VersionProxy] SdrSafe` covers a second early-load hazard. With
+`[VersionProxy] SdrSafe` (being phased out along with SDR) covers a second early-load hazard. With
 [SDR](#steam-datagram-relay-sdr), relay authorisation is keyed off the
 **process's** Steam AppId — but the overlay proxy otherwise preloads
 `steamclient` and the overlay as **spacewar (480)**, binding the process to
