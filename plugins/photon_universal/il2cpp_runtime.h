@@ -80,6 +80,19 @@ void* IL2CPP_FindMethodPtr(const char* imageName,
                            const char* methodName,
                            int argCount);
 
+// Like IL2CPP_FindMethodPtr, but returns EVERY overload of `methodName`
+// declared on the class (filtered by argCount unless it is -1), deduplicated
+// by native pointer. Writes up to maxOut pointers to `out` and returns how
+// many it wrote. Falls back to the single first match when the runtime can't
+// enumerate methods.
+int IL2CPP_FindMethodPtrs(const char* imageName,
+                          const char* namespaceName,
+                          const char* className,
+                          const char* methodName,
+                          int argCount,
+                          void** out,
+                          int maxOut);
+
 // Allocate a new managed System.String from a UTF-8 C string.
 // Returned pointer is GC-managed -- the il2cpp domain owns it.
 // Returns nullptr if the runtime isn't ready or allocation

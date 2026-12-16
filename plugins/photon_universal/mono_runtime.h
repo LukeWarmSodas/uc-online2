@@ -60,6 +60,18 @@ void* MONO_FindMethodPtr(const char* imageName,
                          const char* methodName,
                          int argCount);
 
+// Every overload of `methodName` declared on the class (argCount filter
+// unless -1), JIT-compiled and deduplicated. Writes up to maxOut native
+// pointers and returns the count; falls back to the first match when the
+// runtime can't enumerate methods.
+int MONO_FindMethodPtrs(const char* imageName,
+                        const char* namespaceName,
+                        const char* className,
+                        const char* methodName,
+                        int argCount,
+                        void** out,
+                        int maxOut);
+
 // Allocate a managed System.String from a UTF-8 C string.
 // GC-managed; do not free yourself.
 MonoString* MONO_StringNew(const char* utf8);

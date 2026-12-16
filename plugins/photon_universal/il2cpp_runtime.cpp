@@ -237,6 +237,51 @@ void* IL2CPP_FindMethodPtr(const char* imageName,
     return m->methodPointer;
 }
 
+int IL2CPP_FindMethodPtrs(const char* imageName,
+                          const char* namespaceName,
+                          const char* className,
+                          const char* methodName,
+                          int argCount,
+                          void** out,
+                          int maxOut)
+{
+    if (!g_bReady || !methodName || !out || maxOut <= 0) return 0;
+    Il2CppClass* k = IL2CPP_FindClass(imageName, namespaceName, className);
+    if (!k) return 0;
+
+    int n = 0;
+    if (g_class_get_methods && g_method_get_name)
+    {
+        // il2cpp_class_get_method_from_name stops at the first name/argc
+        // match, so same-arity overloads (e.g. PhotonPeer.SendOperation
+        // with Dictionary<byte,object> vs ParameterDictionary) can't be told
+        // apart that way. Walk the declared methods and keep every match.
+        void* iter = nullptr;
+        int guard = 0;
+        while (const MethodInfo* m = g_class_get_methods(k, &iter))
+        {
+            if (++guard > 1024) break;
+            const char* name = g_method_get_name(m);
+            if (!name || strcmp(name, methodName) != 0) continue;
+            if (argCount >= 0 && g_method_get_param_count &&
+                (int)g_method_get_param_count(m) != argCount) continue;
+            void* fn = (void*)m->methodPointer;
+            if (!fn) continue;
+            bool dup = false;
+            for (int i = 0; i < n; ++i) if (out[i] == fn) { dup = true; break; }
+            if (dup) continue;
+            out[n++] = fn;
+            if (n >= maxOut) break;
+        }
+    }
+    if (n == 0)
+    {
+        const MethodInfo* m = IL2CPP_FindMethod(k, methodName, argCount);
+        if (m && m->methodPointer) out[n++] = (void*)m->methodPointer;
+    }
+    return n;
+}
+
 void* IL2CPP_StringNew(const char* utf8)
 {
     if (!g_bReady || !g_string_new || !utf8) return nullptr;

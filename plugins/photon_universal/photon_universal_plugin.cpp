@@ -446,6 +446,16 @@ static void BuildLoginAuthParam(ISteamFriends* pFriends, const char* iniOverride
     LOG("[Universal] Photon Nickname from %s '%s' -> params[216]=%s", source, nameBuf, g_LoginAuthParam);
 }
 
+// OpAuthenticate* only queues the Authenticate op; it returns false when the
+// client refuses to send it (peer not connected, encryption not ready, ...).
+// The response logger can only show what came back, so this is the one place
+// a "login never left the client" stall shows up.
+static void LogAuthResult(const char* module, const char* sender, bool ok)
+{
+    if (ok) LOG("%s %s returned true (Authenticate op queued)", module, sender);
+    else    LOG("%s %s returned FALSE: client did not queue the Authenticate op", module, sender);
+}
+
 // ============================================================
 // MODULE: Realtime / PUN (IL2CPP backend)
 //
@@ -546,7 +556,9 @@ static bool __fastcall Hooked_OpAuth(void* pThis, void* appId, void* ver, void* 
         appId = replace;
     }
     PatchAuthType(auth, "OpAuth");
-    return g_pfnOrigOpAuth(pThis, appId, ver, auth, region, lobby);
+    bool ok = g_pfnOrigOpAuth(pThis, appId, ver, auth, region, lobby);
+    LogAuthResult("[Realtime]", "OpAuth", ok);
+    return ok;
 }
 static bool __fastcall Hooked_OpAuthOnce(void* pThis, void* appId, void* ver, void* auth, void* region, int enc, int proto) {
     const char* name = "Realtime";
@@ -556,31 +568,48 @@ static bool __fastcall Hooked_OpAuthOnce(void* pThis, void* appId, void* ver, vo
         appId = replace;
     }
     PatchAuthType(auth, "OpAuthOnce");
-    return g_pfnOrigOpAuthOnce(pThis, appId, ver, auth, region, enc, proto);
+    bool ok = g_pfnOrigOpAuthOnce(pThis, appId, ver, auth, region, enc, proto);
+    LogAuthResult("[Realtime]", "OpAuthOnce", ok);
+    return ok;
 }
 
 typedef bool (__fastcall *Fn_SendOp)(void* pThis, uint8_t op, void* params, void* opts, void* a5, void* a6);
-static Fn_SendOp g_pfnOrigSendOp = nullptr;
-static bool __fastcall Hooked_SendOp(void* pThis, uint8_t op, void* params, void* opts, void* a5, void* a6) {
+
+static void PatchSendOpParams(int slot, void* pThis, uint8_t op, void* params) {
     bool isAuth = (op == 220 || op == 226 || op == 230 || op == 231);
-    if (isAuth && params) {
-        const char* name = "Realtime";
-        const char* userId = PickAppIdUtf8(pThis, &name);
-        if (userId && userId[0]) {
-            if (IL2CPP_DictByteStringSetItem((Il2CppObject*)params, 224, userId))
-                LOG("[Realtime] SendOp op=%u (%s peer): params[224] AppId -> %s", op, name, userId);
-        }
-        if (g_ForcedAuthType <= 255) {
-            IL2CPP_DictByteByteSetItem((Il2CppObject*)params, 217, (uint8_t)(g_ForcedAuthType & 0xFF));
-        }
-        // Only the Authenticate ops carry custom-auth params to the Worker.
-        if ((op == 230 || op == 231) && g_LoginAuthParam[0]) {
-            if (IL2CPP_DictByteStringSetItem((Il2CppObject*)params, 216, g_LoginAuthParam))
-                LOG("[Realtime] SendOp op=%u: params[216] auth-params -> %s", op, g_LoginAuthParam);
-        }
+    if (!isAuth || !params) return;
+    if (op == 230 || op == 231)
+        LOG("[Realtime] SendOp op=%u seen on SendOperation[%d]", op, slot);
+    const char* name = "Realtime";
+    const char* userId = PickAppIdUtf8(pThis, &name);
+    if (userId && userId[0]) {
+        if (IL2CPP_DictByteStringSetItem((Il2CppObject*)params, 224, userId))
+            LOG("[Realtime] SendOp op=%u (%s peer): params[224] AppId -> %s", op, name, userId);
     }
-    return g_pfnOrigSendOp(pThis, op, params, opts, a5, a6);
+    if (g_ForcedAuthType <= 255) {
+        IL2CPP_DictByteByteSetItem((Il2CppObject*)params, 217, (uint8_t)(g_ForcedAuthType & 0xFF));
+    }
+    // Only the Authenticate ops carry custom-auth params to the Worker.
+    if ((op == 230 || op == 231) && g_LoginAuthParam[0]) {
+        if (IL2CPP_DictByteStringSetItem((Il2CppObject*)params, 216, g_LoginAuthParam))
+            LOG("[Realtime] SendOp op=%u: params[216] auth-params -> %s", op, g_LoginAuthParam);
+    }
 }
+
+// PhotonPeer.SendOperation has several same-arity overloads in newer
+// Photon3Unity3D (Dictionary<byte,object> and ParameterDictionary). Each one
+// we hook needs its own trampoline, so keep a small fixed set of detours.
+static const int kMaxSendOpHooks = 4;
+static Fn_SendOp g_pfnOrigSendOp[kMaxSendOpHooks] = {};
+template <int N>
+static bool __fastcall Hooked_SendOp(void* pThis, uint8_t op, void* params, void* opts, void* a5, void* a6) {
+    PatchSendOpParams(N, pThis, op, params);
+    return g_pfnOrigSendOp[N](pThis, op, params, opts, a5, a6);
+}
+static void* const kSendOpDetours[kMaxSendOpHooks] = {
+    (void*)&Hooked_SendOp<0>, (void*)&Hooked_SendOp<1>,
+    (void*)&Hooked_SendOp<2>, (void*)&Hooked_SendOp<3>,
+};
 
 // Name an already-classified peer without classifying a new one (used by the
 // response logger: a response must never decide which peer is Realtime/Voice).
@@ -655,11 +684,29 @@ static bool TryInstall()
     if (InstallHook(fn, (void*)&Hooked_OpAuthOnce,
         (void**)&g_pfnOrigOpAuthOnce, "OpAuthenticateOnce")) ++installed;
 
-    fn = IL2CPP_FindMethodPtr("Photon3Unity3D", "ExitGames.Client.Photon", "PhotonPeer", "SendOperation", -1);
-    if (!fn)
-        fn = IL2CPP_FindMethodPtr("Photon3Unity3D", "ExitGames.Client.Photon", "PeerBase", "SendOperation", -1);
-    if (InstallHook(fn, (void*)&Hooked_SendOp,
-        (void**)&g_pfnOrigSendOp, "SendOperation")) ++installed;
+    // Every 3-arg SendOperation (opCode, params, SendOptions): the detour's
+    // signature only fits that shape. Fall back to the old "first overload
+    // of any arity" lookup if none match, so older Photon builds keep working.
+    void* sendOps[kMaxSendOpHooks] = {};
+    int nSendOps = IL2CPP_FindMethodPtrs("Photon3Unity3D", "ExitGames.Client.Photon",
+        "PhotonPeer", "SendOperation", 3, sendOps, kMaxSendOpHooks);
+    if (nSendOps == 0)
+        nSendOps = IL2CPP_FindMethodPtrs("Photon3Unity3D", "ExitGames.Client.Photon",
+            "PeerBase", "SendOperation", 3, sendOps, kMaxSendOpHooks);
+    if (nSendOps == 0) {
+        sendOps[0] = IL2CPP_FindMethodPtr("Photon3Unity3D", "ExitGames.Client.Photon", "PhotonPeer", "SendOperation", -1);
+        if (!sendOps[0])
+            sendOps[0] = IL2CPP_FindMethodPtr("Photon3Unity3D", "ExitGames.Client.Photon", "PeerBase", "SendOperation", -1);
+        nSendOps = sendOps[0] ? 1 : 0;
+    }
+    LOG("[Realtime] SendOperation: %d overload(s) found", nSendOps);
+    if (nSendOps == 0) InstallHook(nullptr, nullptr, nullptr, "SendOperation");
+    for (int i = 0; i < nSendOps; ++i) {
+        char label[32];
+        _snprintf_s(label, sizeof(label), _TRUNCATE, "SendOperation[%d]", i);
+        if (InstallHook(sendOps[i], kSendOpDetours[i],
+            (void**)&g_pfnOrigSendOp[i], label)) ++installed;
+    }
 
     if (installed == 0) return false;
     RespLogIL2CPP::Install("[Realtime]", "PhotonRealtime", "Photon.Realtime", &LookupPeerName);
@@ -786,7 +833,9 @@ static bool __fastcall Hooked_OpAuth(void* pThis, void* appId, void* ver, void* 
         appId = replace;
     }
     PatchAuthType(auth, "OpAuth");
-    return g_pfnOrigOpAuth(pThis, appId, ver, auth, region, lobby);
+    bool ok = g_pfnOrigOpAuth(pThis, appId, ver, auth, region, lobby);
+    LogAuthResult("[Realtime/Mono]", "OpAuth", ok);
+    return ok;
 }
 static bool __fastcall Hooked_OpAuthOnce(void* pThis, void* appId, void* ver, void* auth, void* region, int enc, int proto) {
     const char* name = "Realtime";
@@ -796,31 +845,46 @@ static bool __fastcall Hooked_OpAuthOnce(void* pThis, void* appId, void* ver, vo
         appId = replace;
     }
     PatchAuthType(auth, "OpAuthOnce");
-    return g_pfnOrigOpAuthOnce(pThis, appId, ver, auth, region, enc, proto);
+    bool ok = g_pfnOrigOpAuthOnce(pThis, appId, ver, auth, region, enc, proto);
+    LogAuthResult("[Realtime/Mono]", "OpAuthOnce", ok);
+    return ok;
 }
 
 typedef bool (__fastcall *Fn_SendOp)(void* pThis, uint8_t op, void* params, void* opts, void* a5, void* a6);
-static Fn_SendOp g_pfnOrigSendOp = nullptr;
-static bool __fastcall Hooked_SendOp(void* pThis, uint8_t op, void* params, void* opts, void* a5, void* a6) {
+
+static void PatchSendOpParams(int slot, void* pThis, uint8_t op, void* params) {
     bool isAuth = (op == 220 || op == 226 || op == 230 || op == 231);
-    if (isAuth && params) {
-        const char* name = "Realtime";
-        const char* userId = PickAppIdUtf8(pThis, &name);
-        if (userId && userId[0]) {
-            if (MONO_DictByteStringSetItem((MonoObject*)params, 224, userId))
-                LOG("[Realtime/Mono] SendOp op=%u (%s peer): params[224] AppId -> %s", op, name, userId);
-        }
-        if (g_ForcedAuthType <= 255) {
-            MONO_DictByteByteSetItem((MonoObject*)params, 217, (uint8_t)(g_ForcedAuthType & 0xFF));
-        }
-        // Only the Authenticate ops carry custom-auth params to the Worker.
-        if ((op == 230 || op == 231) && g_LoginAuthParam[0]) {
-            if (MONO_DictByteStringSetItem((MonoObject*)params, 216, g_LoginAuthParam))
-                LOG("[Realtime/Mono] SendOp op=%u: params[216] auth-params -> %s", op, g_LoginAuthParam);
-        }
+    if (!isAuth || !params) return;
+    if (op == 230 || op == 231)
+        LOG("[Realtime/Mono] SendOp op=%u seen on SendOperation[%d]", op, slot);
+    const char* name = "Realtime";
+    const char* userId = PickAppIdUtf8(pThis, &name);
+    if (userId && userId[0]) {
+        if (MONO_DictByteStringSetItem((MonoObject*)params, 224, userId))
+            LOG("[Realtime/Mono] SendOp op=%u (%s peer): params[224] AppId -> %s", op, name, userId);
     }
-    return g_pfnOrigSendOp(pThis, op, params, opts, a5, a6);
+    if (g_ForcedAuthType <= 255) {
+        MONO_DictByteByteSetItem((MonoObject*)params, 217, (uint8_t)(g_ForcedAuthType & 0xFF));
+    }
+    // Only the Authenticate ops carry custom-auth params to the Worker.
+    if ((op == 230 || op == 231) && g_LoginAuthParam[0]) {
+        if (MONO_DictByteStringSetItem((MonoObject*)params, 216, g_LoginAuthParam))
+            LOG("[Realtime/Mono] SendOp op=%u: params[216] auth-params -> %s", op, g_LoginAuthParam);
+    }
 }
+
+// One trampoline per hooked SendOperation overload (see the IL2CPP module).
+static const int kMaxSendOpHooks = 4;
+static Fn_SendOp g_pfnOrigSendOp[kMaxSendOpHooks] = {};
+template <int N>
+static bool __fastcall Hooked_SendOp(void* pThis, uint8_t op, void* params, void* opts, void* a5, void* a6) {
+    PatchSendOpParams(N, pThis, op, params);
+    return g_pfnOrigSendOp[N](pThis, op, params, opts, a5, a6);
+}
+static void* const kSendOpDetours[kMaxSendOpHooks] = {
+    (void*)&Hooked_SendOp<0>, (void*)&Hooked_SendOp<1>,
+    (void*)&Hooked_SendOp<2>, (void*)&Hooked_SendOp<3>,
+};
 
 // --- inbound: responses + status changes (see "Photon response logging") ---
 
@@ -940,10 +1004,24 @@ static bool TryInstall()
     fn = MONO_FindMethodPtr("Photon.Realtime", "Photon.Realtime", "LoadBalancingPeer", "OpAuthenticateOnce", -1);
     if (fn && MH_CreateHook(fn, (void*)&Hooked_OpAuthOnce, (void**)&g_pfnOrigOpAuthOnce) == MH_OK)
         { MH_EnableHook(fn); LOG("[Realtime/Mono] OpAuthenticateOnce hook @ %p", fn); }
-    fn = MONO_FindMethodPtr("Photon3Unity3D", "ExitGames.Client.Photon", "PhotonPeer", "SendOperation", -1);
-    if (!fn) fn = MONO_FindMethodPtr("Photon3Unity3D", "ExitGames.Client.Photon", "PeerBase", "SendOperation", -1);
-    if (fn && MH_CreateHook(fn, (void*)&Hooked_SendOp, (void**)&g_pfnOrigSendOp) == MH_OK)
-        { MH_EnableHook(fn); LOG("[Realtime/Mono] SendOperation hook @ %p", fn); }
+    {
+        void* sendOps[kMaxSendOpHooks] = {};
+        int nSendOps = MONO_FindMethodPtrs("Photon3Unity3D", "ExitGames.Client.Photon",
+            "PhotonPeer", "SendOperation", 3, sendOps, kMaxSendOpHooks);
+        if (nSendOps == 0)
+            nSendOps = MONO_FindMethodPtrs("Photon3Unity3D", "ExitGames.Client.Photon",
+                "PeerBase", "SendOperation", 3, sendOps, kMaxSendOpHooks);
+        if (nSendOps == 0) {
+            sendOps[0] = MONO_FindMethodPtr("Photon3Unity3D", "ExitGames.Client.Photon", "PhotonPeer", "SendOperation", -1);
+            if (!sendOps[0]) sendOps[0] = MONO_FindMethodPtr("Photon3Unity3D", "ExitGames.Client.Photon", "PeerBase", "SendOperation", -1);
+            nSendOps = sendOps[0] ? 1 : 0;
+        }
+        LOG("[Realtime/Mono] SendOperation: %d overload(s) found", nSendOps);
+        for (int i = 0; i < nSendOps; ++i) {
+            if (MH_CreateHook(sendOps[i], kSendOpDetours[i], (void**)&g_pfnOrigSendOp[i]) == MH_OK)
+                { MH_EnableHook(sendOps[i]); LOG("[Realtime/Mono] SendOperation[%d] hook @ %p", i, sendOps[i]); }
+        }
+    }
     InstallResponseLogging();
     LOG("[Realtime/Mono] module active");
     return true;
@@ -1031,11 +1109,15 @@ static void PatchAuthType(void* authValues, const char* sender) {
 }
 static bool __fastcall Hooked_OpAuth(void* pThis, void* appId, void* ver, void* auth, void* region, bool lobby) {
     PatchAuthType(auth, "OpAuth");
-    return g_pfnOrigOpAuth(pThis, appId, ver, auth, region, lobby);
+    bool ok = g_pfnOrigOpAuth(pThis, appId, ver, auth, region, lobby);
+    LogAuthResult("[Fusion]", "OpAuth", ok);
+    return ok;
 }
 static bool __fastcall Hooked_OpAuthOnce(void* pThis, void* appId, void* ver, void* auth, void* region, int enc, int proto) {
     PatchAuthType(auth, "OpAuthOnce");
-    return g_pfnOrigOpAuthOnce(pThis, appId, ver, auth, region, enc, proto);
+    bool ok = g_pfnOrigOpAuthOnce(pThis, appId, ver, auth, region, enc, proto);
+    LogAuthResult("[Fusion]", "OpAuthOnce", ok);
+    return ok;
 }
 
 // Fusion runs a single client, so there is nothing to tell apart.

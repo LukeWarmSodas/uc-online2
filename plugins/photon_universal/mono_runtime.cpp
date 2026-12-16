@@ -29,6 +29,10 @@ typedef void*          (*Fn_mono_class_get_field_from_name)(MonoClass*, const ch
 typedef void*          (*Fn_mono_class_vtable)(MonoDomain*, MonoClass*);
 typedef void           (*Fn_mono_field_static_set_value)(void* /*MonoVTable*/, void* /*MonoClassField*/, void*);
 typedef uint32_t       (*Fn_mono_field_get_offset)(void* /*MonoClassField*/);
+typedef MonoMethod*    (*Fn_mono_class_get_methods)(MonoClass*, void**);
+typedef const char*    (*Fn_mono_method_get_name)(MonoMethod*);
+typedef void*          (*Fn_mono_method_signature)(MonoMethod*);
+typedef uint32_t       (*Fn_mono_signature_get_param_count)(void*);
 
 // Internal helper: walk every assembly in a domain. Mono exposes
 // `mono_assembly_foreach(callback, userData)` for this.
@@ -59,6 +63,10 @@ static Fn_mono_class_get_field_from_name  g_class_get_field_from_name  = nullptr
 static Fn_mono_class_vtable               g_class_vtable               = nullptr;
 static Fn_mono_field_static_set_value     g_field_static_set_value     = nullptr;
 static Fn_mono_field_get_offset           g_field_get_offset           = nullptr;
+static Fn_mono_class_get_methods          g_class_get_methods          = nullptr;
+static Fn_mono_method_get_name            g_method_get_name            = nullptr;
+static Fn_mono_method_signature           g_method_signature           = nullptr;
+static Fn_mono_signature_get_param_count  g_signature_get_param_count  = nullptr;
 
 #define RESOLVE(name) \
     do { \
@@ -102,6 +110,12 @@ bool MONO_TryInit(void)
     g_field_static_set_value    = (Fn_mono_field_static_set_value)   GetProcAddress(g_hMono, "mono_field_static_set_value");
     g_field_get_offset          = (Fn_mono_field_get_offset)         GetProcAddress(g_hMono, "mono_field_get_offset");
     g_gchandle_new              = (Fn_mono_gchandle_new)             GetProcAddress(g_hMono, "mono_gchandle_new");
+    // Optional: method enumeration (MONO_FindMethodPtrs). Missing exports just
+    // mean we fall back to the single first match.
+    g_class_get_methods         = (Fn_mono_class_get_methods)        GetProcAddress(g_hMono, "mono_class_get_methods");
+    g_method_get_name           = (Fn_mono_method_get_name)          GetProcAddress(g_hMono, "mono_method_get_name");
+    g_method_signature          = (Fn_mono_method_signature)         GetProcAddress(g_hMono, "mono_method_signature");
+    g_signature_get_param_count = (Fn_mono_signature_get_param_count)GetProcAddress(g_hMono, "mono_signature_get_param_count");
 
     // Attach the caller's thread so subsequent managed calls
     // don't crash on Mono's thread-local-state assertions.
@@ -228,6 +242,53 @@ void* MONO_FindMethodPtr(const char* imageName,
         return nullptr;
     }
     return MONO_GetMethodNativePtr(m);
+}
+
+int MONO_FindMethodPtrs(const char* imageName,
+                        const char* namespaceName,
+                        const char* className,
+                        const char* methodName,
+                        int argCount,
+                        void** out,
+                        int maxOut)
+{
+    if (!g_bReady || !methodName || !out || maxOut <= 0) return 0;
+    MonoClass* k = MONO_FindClass(imageName, namespaceName, className);
+    if (!k) return 0;
+
+    int n = 0;
+    if (g_class_get_methods && g_method_get_name)
+    {
+        // Same reason as IL2CPP_FindMethodPtrs: get_method_from_name returns
+        // only the first overload with a given name/argc.
+        void* iter = nullptr;
+        int guard = 0;
+        while (MonoMethod* m = g_class_get_methods(k, &iter))
+        {
+            if (++guard > 1024) break;
+            const char* name = g_method_get_name(m);
+            if (!name || strcmp(name, methodName) != 0) continue;
+            if (argCount >= 0 && g_method_signature && g_signature_get_param_count)
+            {
+                void* sig = g_method_signature(m);
+                if (!sig || (int)g_signature_get_param_count(sig) != argCount) continue;
+            }
+            void* fn = MONO_GetMethodNativePtr(m);
+            if (!fn) continue;
+            bool dup = false;
+            for (int i = 0; i < n; ++i) if (out[i] == fn) { dup = true; break; }
+            if (dup) continue;
+            out[n++] = fn;
+            if (n >= maxOut) break;
+        }
+    }
+    if (n == 0)
+    {
+        MonoMethod* m = MONO_FindMethod(k, methodName, argCount);
+        void* fn = m ? MONO_GetMethodNativePtr(m) : nullptr;
+        if (fn) out[n++] = fn;
+    }
+    return n;
 }
 
 bool MONO_InvokeInstanceVoidMethodNoArgs(MonoClass* klass, const char* methodName, void* pThis)
