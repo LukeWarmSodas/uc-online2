@@ -296,4 +296,7 @@ jobs:
             dist/uc-online2-${{ github.ref_name }}-release.zip
             dist/uc-online2-${{ github.ref_name }}-debug.zip
           generate_release_notes: true
+          # A tag with a suffix (v1.20.24-pre.1) is a prerelease: GitHub keeps it
+          # out of releases/latest, so the patcher's updater never offers it.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
