@@ -118,7 +118,7 @@ static const char* GetIniPath()
 // ============================================================
 static bool g_PhotonVerbose = false;
 
-// KeepGameApp=1 ([Realtime] / [PUN] / [Fusion]): stay on the game's OWN Photon app and
+// KeepGameApp=1 ([Realtime] / [PUN] / [Fusion] / [Bolt]): stay on the game's OWN Photon app and
 // connect anonymously -- no AppId swap, auth type forced to None (255), no worker auth
 // params. Wins over any AppIds in the ini (same rule as [EOS]/[PlayFab] KeepGame*).
 // Only gets in when the game's app allows anonymous clients (no auth provider, or the
@@ -1232,6 +1232,7 @@ extern "C" __declspec(dllexport) int __cdecl UCO_PluginInit(const UCO_PluginCont
         GetPrivateProfileStringA("Realtime", "KeepGameApp", "", keep, sizeof(keep), ini);
         if (!keep[0]) GetPrivateProfileStringA("PUN", "KeepGameApp", "", keep, sizeof(keep), ini);
         if (!keep[0]) GetPrivateProfileStringA("Fusion", "KeepGameApp", "", keep, sizeof(keep), ini);
+        if (!keep[0]) GetPrivateProfileStringA("Bolt", "KeepGameApp", "", keep, sizeof(keep), ini);
         g_PhotonKeepGameApp = !strcmp(keep, "1") || !_stricmp(keep, "true") ||
                               !_stricmp(keep, "yes") || !_stricmp(keep, "on");
         ModRealtimeIL2CPP::ReadIni(ini);

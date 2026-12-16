@@ -7,8 +7,13 @@ public static class BackendSettingsValidator
     public static IReadOnlyList<MissingBackendSettings> FindMissing(GameScanResult game, PatchOptions options)
     {
         var missing = new List<MissingBackendSettings>();
+        bool hasBolt = game.Backends.HasFlag(BackendKind.PhotonBolt);
+        if (options.InstallPhoton && hasBolt && !options.PhotonKeepGameApp)
+        {
+            missing.Add(new MissingBackendSettings("Photon", ["Enable KeepGameApp; Bolt AppId replacement is unsupported"]));
+        }
         // KeepGameApp uses the game's own Photon app -- no AppIds required.
-        if (options.InstallPhoton && !options.PhotonKeepGameApp)
+        else if (options.InstallPhoton && !options.PhotonKeepGameApp && !hasBolt)
         {
             var fields = new List<string>();
             if (game.Backends.HasFlag(BackendKind.PhotonFusion))

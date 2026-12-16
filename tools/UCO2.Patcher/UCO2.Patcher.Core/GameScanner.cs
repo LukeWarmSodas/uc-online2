@@ -87,6 +87,16 @@ public sealed class GameScanner
             warnings.Add("SteamStub DRM detected. GetStubbedLol will try to unpack it at runtime; if the game still shows \"Application load error\", unpack the exe with Steamless (https://github.com/atom0s/Steamless) and re-scan.");
         if (stub == SteamStubStatus.UnrecognizedBindSection)
             warnings.Add("SteamStub DRM detected with an unrecognized .bind variant, so runtime patching stays disabled. Unpack the exe with Steamless (https://github.com/atom0s/Steamless), then re-scan.");
+        if (backends.HasFlag(BackendKind.PhotonBolt))
+            warnings.Add("Photon Bolt detected. Bolt-specific networking is not implemented; KeepGameApp can preserve the game's Bolt AppId, but connection success depends on Bolt's auth policy and is not guaranteed.");
+        if (backends.HasFlag(BackendKind.PhotonBolt))
+        {
+            var otherPhotonProtocols = new List<string>();
+            if (backends.HasFlag(BackendKind.PhotonRealtime)) otherPhotonProtocols.Add("Realtime");
+            if (backends.HasFlag(BackendKind.PhotonFusion)) otherPhotonProtocols.Add("Fusion");
+            if (otherPhotonProtocols.Count > 0)
+                warnings.Add($"Also detected Photon {string.Join(" and ", otherPhotonProtocols)}. KeepGameApp is enabled by default and shared across Photon hooks, so all detected Photon protocols keep their game's AppIds and use anonymous auth.");
+        }
         if (competing.Length > 0)
             warnings.Add($"{competing.Length} competing loader file(s) will be backed up before removal when quarantine is enabled.");
 
@@ -177,6 +187,7 @@ public sealed class GameScanner
             {
                 if (File.Exists(Path.Combine(managed, "Fusion.Realtime.dll"))) result |= BackendKind.PhotonFusion;
                 if (File.Exists(Path.Combine(managed, "PhotonUnityNetworking.dll")) || File.Exists(Path.Combine(managed, "PhotonRealtime.dll"))) result |= BackendKind.PhotonRealtime;
+                if (File.Exists(Path.Combine(managed, "bolt.dll")) || File.Exists(Path.Combine(managed, "Photon.Bolt.dll")) || File.Exists(Path.Combine(managed, "PhotonBolt.dll"))) result |= BackendKind.PhotonBolt;
                 if (File.Exists(Path.Combine(managed, "PhotonVoice.dll")) || File.Exists(Path.Combine(managed, "PhotonVoice.PUN.dll"))) result |= BackendKind.PhotonVoice;
                 if (SafeTopLevelFiles(managed, "PlayFab*.dll").Any()) result |= BackendKind.PlayFab;
                 if (File.Exists(Path.Combine(managed, "Coherence.Toolkit.dll"))) result |= BackendKind.Coherence;
@@ -188,6 +199,7 @@ public sealed class GameScanner
                 if (BinaryInspector.ContainsAscii(metadata, "NetworkRunner")) result |= BackendKind.PhotonFusion;
                 if (BinaryInspector.ContainsAscii(metadata, "LoadBalancingClient") || BinaryInspector.ContainsAscii(metadata, "PhotonNetwork")) result |= BackendKind.PhotonRealtime;
                 if (BinaryInspector.ContainsAscii(metadata, "PhotonVoice")) result |= BackendKind.PhotonVoice;
+                if (BinaryInspector.ContainsAscii(metadata, "BoltRuntimeSettings") || BinaryInspector.ContainsAscii(metadata, "Photon.Bolt")) result |= BackendKind.PhotonBolt;
                 if (BinaryInspector.ContainsAscii(metadata, "PlayFabSettings")) result |= BackendKind.PlayFab;
                 if (BinaryInspector.ContainsAscii(metadata, "CoherenceBridge")) result |= BackendKind.Coherence;
             }

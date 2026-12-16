@@ -67,28 +67,44 @@ public static partial class ConfigBuilder
 
         if (options.InstallPhoton)
         {
-            output.AppendLine();
             bool fusion = game.Backends.HasFlag(BackendKind.PhotonFusion);
-            output.AppendLine(fusion ? "[Fusion]" : "[Realtime]");
             if (options.PhotonKeepGameApp)
             {
-                // The game's OWN Photon app, anonymous auth -- no AppIds, no worker.
-                output.AppendLine("KeepGameApp=1");
+                bool wroteSection = false;
+                void WriteKeepGameSection(string section)
+                {
+                    output.AppendLine();
+                    output.AppendLine($"[{section}]");
+                    output.AppendLine("KeepGameApp=1");
+                    if (options.PhotonVerboseLog)
+                        output.AppendLine("VerboseLog=1");
+                    wroteSection = true;
+                }
+
+                // Preserve a KeepGameApp entry for each detected Photon layer. Bolt
+                // games can also contain Realtime classes used by Bolt's cloud path.
+                if (game.Backends.HasFlag(BackendKind.PhotonRealtime)) WriteKeepGameSection("Realtime");
+                if (fusion) WriteKeepGameSection("Fusion");
+                if (game.Backends.HasFlag(BackendKind.PhotonBolt)) WriteKeepGameSection("Bolt");
+                if (!wroteSection) WriteKeepGameSection(fusion ? "Fusion" : "Realtime");
             }
             else
             {
+                output.AppendLine();
+                bool boltPassThrough = game.Backends.HasFlag(BackendKind.PhotonBolt) && !fusion;
+                output.AppendLine(fusion ? "[Fusion]" : boltPassThrough ? "[Bolt]" : "[Realtime]");
                 if (fusion)
                     output.AppendLine($"PhotonAppIdFusion={SingleLine(options.PhotonFusionAppId)}");
-                else
+                else if (!boltPassThrough)
                     output.AppendLine($"PhotonAppIdRealtime={SingleLine(options.PhotonRealtimeAppId)}");
                 if (!string.IsNullOrWhiteSpace(options.PhotonVoiceAppId))
                     output.AppendLine($"PhotonAppIdVoice={SingleLine(options.PhotonVoiceAppId)}");
                 if (!string.IsNullOrWhiteSpace(options.PhotonNickname))
                     output.AppendLine($"Nickname={SingleLine(options.PhotonNickname)}");
                 output.AppendLine("ForcedAuthType=0");
+                if (options.PhotonVerboseLog)
+                    output.AppendLine("VerboseLog=1");
             }
-            if (options.PhotonVerboseLog)
-                output.AppendLine("VerboseLog=1");
         }
 
         if (options.InstallEos)

@@ -35,6 +35,7 @@ internal static class Program
             TestEosAnonymousAccountConfig(root);
             TestPhotonKeepGameAppConfig(root);
             TestPhotonVerboseConfig(root);
+            TestBoltDetection(root);
             TestAdvancedAndProxyConfig(root);
             await TestSelfUpdateLayout(root);
             await TestBackupRestoreAndPackage(root);
@@ -183,6 +184,77 @@ internal static class Program
             OriginalAppId = 123, InstallOverlayProxy = false, InstallPhoton = true, PhotonRealtimeAppId = "rt",
         });
         True(PhotonSection(off).Length > 0 && !PhotonSection(off).Contains("VerboseLog"), "Photon VerboseLog absent by default");
+        passed++;
+    }
+
+    private static void TestBoltDetection(string root)
+    {
+        static GameScanResult ScanUnityGame(string directory, bool useMetadata)
+        {
+            Directory.CreateDirectory(directory);
+            string data = Path.Combine(directory, "Sample_Data");
+            string managed = Path.Combine(data, "Managed");
+            Directory.CreateDirectory(managed);
+            File.WriteAllBytes(Path.Combine(directory, "Sample.exe"), []);
+            File.WriteAllBytes(Path.Combine(directory, "steam_api64.dll"), []);
+            if (useMetadata)
+            {
+                string metadata = Path.Combine(data, "il2cpp_data", "Metadata");
+                Directory.CreateDirectory(metadata);
+                File.WriteAllText(Path.Combine(metadata, "global-metadata.dat"), "Photon.Bolt.BoltRuntimeSettings LoadBalancingClient");
+            }
+            else
+            {
+                File.WriteAllBytes(Path.Combine(managed, "bolt.dll"), []);
+            }
+            return new GameScanner().Scan(directory);
+        }
+
+        string managedGame = Path.Combine(root, "bolt-managed");
+        GameScanResult managed = ScanUnityGame(managedGame, useMetadata: false);
+        True(managed.Backends.HasFlag(BackendKind.PhotonBolt), "Bolt managed assembly detected");
+        True(managed.BackendLabel.Contains("Photon Bolt (unsupported)", StringComparison.Ordinal), "Bolt shown as unsupported");
+        True(managed.Warnings.Any(w => w.Contains("Bolt-specific networking is not implemented", StringComparison.Ordinal)), "Bolt limitation warning shown");
+        True(!managed.Backends.HasFlag(BackendKind.PhotonRealtime), "Bolt is not misclassified as Realtime");
+
+        GameScanResult il2cpp = ScanUnityGame(Path.Combine(root, "bolt-il2cpp"), useMetadata: true);
+        True(il2cpp.Backends.HasFlag(BackendKind.PhotonBolt), "Bolt IL2CPP metadata detected");
+        True(il2cpp.Backends.HasFlag(BackendKind.PhotonRealtime), "Realtime co-detected in Bolt IL2CPP metadata");
+        True(il2cpp.BackendLabel.Contains("Photon Realtime", StringComparison.Ordinal), "Realtime included in detected services label");
+        True(il2cpp.Warnings.Any(w => w.Contains("Bolt-specific networking is not implemented", StringComparison.Ordinal)), "IL2CPP Bolt limitation warning shown");
+        True(il2cpp.Warnings.Any(w => w.Contains("shared across Photon hooks", StringComparison.Ordinal)), "Shared KeepGameApp behavior explained");
+
+        var boltOptions = new PatchOptions
+        {
+            OriginalAppId = 1274570,
+            InstallOverlayProxy = false,
+            InstallPhoton = true,
+            PhotonKeepGameApp = true
+        };
+        string config = ConfigBuilder.Build(managed, boltOptions);
+        True(config.Contains("[Bolt]") && config.Contains("KeepGameApp=1"), "Bolt KeepGameApp written under [Bolt]");
+        True(!config.Contains("PhotonAppIdRealtime") && !config.Contains("PhotonAppIdFusion"), "Bolt KeepGameApp writes no replacement AppId");
+        True(!BackendSettingsValidator.FindMissing(managed, boltOptions).Any(m => m.Backend == "Photon"), "Bolt KeepGameApp requires no replacement AppId");
+        boltOptions.PhotonKeepGameApp = false;
+        True(BackendSettingsValidator.FindMissing(managed, boltOptions).Any(m => m.Fields.Any(f => f.Contains("KeepGameApp", StringComparison.Ordinal))), "Bolt requires KeepGameApp without replacement AppId");
+
+        managed = new GameScanResult
+        {
+            GameDirectory = managed.GameDirectory,
+            Engine = managed.Engine,
+            Architecture = managed.Architecture,
+            SteamApiPath = managed.SteamApiPath,
+            ExecutablePath = managed.ExecutablePath,
+            ConfigDirectory = managed.ConfigDirectory,
+            Backends = BackendKind.PhotonBolt | BackendKind.PhotonRealtime
+        };
+        boltOptions.PhotonKeepGameApp = true;
+        string mixedConfig = ConfigBuilder.Build(managed, boltOptions);
+        True(managed.BackendLabel.Contains("Photon Realtime", StringComparison.Ordinal)
+            && managed.BackendLabel.Contains("Photon Bolt (unsupported)", StringComparison.Ordinal), "Bolt+Realtime detected services are both reported");
+        True(mixedConfig.Contains("[Realtime]") && mixedConfig.Contains("[Bolt]"), "Bolt+Realtime KeepGameApp writes both backend sections");
+        True(mixedConfig.Split("KeepGameApp=1", StringSplitOptions.None).Length == 3, "KeepGameApp written for both detected backends");
+        True(!BackendSettingsValidator.FindMissing(managed, boltOptions).Any(m => m.Backend == "Photon"), "Bolt+Realtime does not demand a Realtime AppId in KeepGameApp mode");
         passed++;
     }
 

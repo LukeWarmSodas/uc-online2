@@ -34,7 +34,8 @@ public enum BackendKind
     PhotonVoice = 4,
     Eos = 8,
     PlayFab = 16,
-    Coherence = 32
+    Coherence = 32,
+    PhotonBolt = 64
 }
 
 public sealed record SteamGame(
@@ -88,6 +89,7 @@ public sealed class GameScanResult
                 BackendKind.Eos => "EOS",
                 BackendKind.PlayFab => "PlayFab",
                 BackendKind.Coherence => "coherence",
+                BackendKind.PhotonBolt => "Photon Bolt (unsupported)",
                 _ => value.ToString()
             }));
 }

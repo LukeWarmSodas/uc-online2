@@ -93,11 +93,12 @@
                             <ItemsControl x:Name="WarningList" Margin="0,10,0,0">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Background="{StaticResource WarnBgBrush}" BorderBrush="{StaticResource WarnBrush}" BorderThickness="1" Padding="10,7" Margin="0,0,0,6">
-                                            <StackPanel Orientation="Horizontal">
+                                        <Border Background="{StaticResource WarnBgBrush}" BorderBrush="{StaticResource WarnBrush}" BorderThickness="1" Padding="10,7" Margin="0,0,0,6" HorizontalAlignment="Stretch">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                                 <TextBlock Text="&#x26A0;  " Foreground="{StaticResource WarnBrush}" />
-                                                <TextBlock Text="{Binding}" Foreground="{StaticResource WarnBrush}" TextWrapping="Wrap" />
-                                            </StackPanel>
+                                                <TextBlock Grid.Column="1" Text="{Binding}" Foreground="{StaticResource WarnBrush}" TextWrapping="Wrap" />
+                                            </Grid>
                                         </Border>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
@@ -218,7 +219,7 @@
                                             </Grid>
                                             <ToggleButton x:Name="PhotonKeepGameAppCheck" Style="{StaticResource OptionToggle}" Margin="0,0,0,10"
                                                           Content="Use the game's own Photon app &#x2014; anonymous login, no redirect (no AppIds needed)"
-                                                          ToolTip="[Realtime] KeepGameApp — only works if the game's Photon app accepts anonymous players. If it requires Steam or custom auth, the login is rejected (the log shows it) and you need your own AppIds instead."
+                                                          ToolTip="[Realtime]/[Fusion]/[Bolt] KeepGameApp — preserves the game's AppId and uses anonymous auth. For Bolt this is pass-through only, not full Bolt support, and works only if the app accepts anonymous players."
                                                           Click="BackendCheck_Toggled" />
                                             <Grid>
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="160" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>

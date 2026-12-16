@@ -130,8 +130,11 @@ public partial class MainWindow : Window
 
     private void SelectDetectedBackendPlugins(GameScanResult game)
     {
-        if (game.Backends.HasFlag(BackendKind.PhotonRealtime) || game.Backends.HasFlag(BackendKind.PhotonFusion))
+        bool boltPassThrough = game.Backends.HasFlag(BackendKind.PhotonBolt);
+        if (game.Backends.HasFlag(BackendKind.PhotonRealtime) || game.Backends.HasFlag(BackendKind.PhotonFusion) || boltPassThrough)
             PhotonCheck.IsChecked = true;
+        if (boltPassThrough)
+            PhotonKeepGameAppCheck.IsChecked = true;
         if (game.Backends.HasFlag(BackendKind.Eos)) EosCheck.IsChecked = true;
         if (game.Backends.HasFlag(BackendKind.PlayFab)) PlayFabCheck.IsChecked = true;
         if (game.Backends.HasFlag(BackendKind.Coherence)) CoherenceCheck.IsChecked = true;
@@ -210,6 +213,7 @@ public partial class MainWindow : Window
         LegacyClientBox.Text = ini.Get("Settings", "Client");
 
         PhotonCheck.IsChecked = game.Backends.HasFlag(BackendKind.PhotonRealtime) || game.Backends.HasFlag(BackendKind.PhotonFusion)
+            || game.Backends.HasFlag(BackendKind.PhotonBolt)
             || File.Exists(Path.Combine(game.ConfigDirectory, "plugins", "photon_universal.dll"));
         EosCheck.IsChecked = game.Backends.HasFlag(BackendKind.Eos)
             || File.Exists(Path.Combine(game.ConfigDirectory, "plugins", "EOS_custom.dll"));
@@ -237,7 +241,8 @@ public partial class MainWindow : Window
         PhotonNicknameBox.Text = ini.Get("Realtime", "Nickname", ini.Get("Fusion", "Nickname"));
         EosVerboseCheck.IsChecked = ini.GetBool("EOS", "VerboseLog");
         PhotonVerboseCheck.IsChecked = ini.GetBool("Realtime", "VerboseLog") || ini.GetBool("Fusion", "VerboseLog");
-        PhotonKeepGameAppCheck.IsChecked = ini.GetBool("Realtime", "KeepGameApp") || ini.GetBool("Fusion", "KeepGameApp");
+        PhotonKeepGameAppCheck.IsChecked = ini.GetBool("Realtime", "KeepGameApp") || ini.GetBool("Fusion", "KeepGameApp")
+            || ini.GetBool("Bolt", "KeepGameApp");
         PlayFabVerboseCheck.IsChecked = ini.GetBool("PlayFab", "VerboseLog");
         CoherenceProjectBox.Text = ini.Get("Coherence", "ProjectId");
         CoherenceLocalServerCheck.IsChecked = ini.GetBool("Coherence", "LaunchReplicationServer");
@@ -471,7 +476,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        bool offerPhoton = PhotonCheck.IsChecked == true && profiles.Photon is not null
+        bool offerPhoton = PhotonCheck.IsChecked == true && PhotonKeepGameAppCheck.IsChecked != true && profiles.Photon is not null
             && (NeedsSavedValue(PhotonRealtimeBox.Text, profiles.Photon.RealtimeAppId)
                 || NeedsSavedValue(PhotonFusionBox.Text, profiles.Photon.FusionAppId)
                 || NeedsSavedValue(PhotonVoiceBox.Text, profiles.Photon.VoiceAppId));

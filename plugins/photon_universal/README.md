@@ -9,6 +9,7 @@ It covers:
 - **Photon Realtime / PUN** — IL2CPP *and* Mono scripting backends
 - **Photon Fusion 2** — IL2CPP
 - **Photon Voice** — paired with a Realtime/PUN connection
+- **Photon Bolt (legacy)** — KeepGameApp pass-through only; no Bolt-specific hooks or AppId replacement
 
 At init the plugin detects the Unity backend (Mono vs IL2CPP) by which runtime DLL is loaded and the Photon flavor (Realtime/PUN vs Fusion) by metadata/assembly scan. Modules that don't apply are simply never installed.
 
@@ -135,13 +136,15 @@ The `[Realtime]` section is also accepted under the legacy name `[PUN]`, so inis
 ### Staying on the game's own Photon app (`KeepGameApp`)
 
 ```ini
-[Realtime]        ; or [Fusion]
+[Realtime]        ; or [Fusion], or [Bolt] for Bolt pass-through
 KeepGameApp=1
 ```
 
 This keeps the game's own AppIds (Realtime, Voice, Fusion), forces auth type `None` (255) and sends none of the worker's login params. You get the game's real rooms and players without your own apps or their CCU quota. It overrides any AppIds in the section, the same rule as `[EOS]`/`[PlayFab]` KeepGame*. The patcher's **Use the game's own Photon app** toggle sets it.
 
 It only gets in when the game's Photon app accepts **anonymous** clients, meaning no auth provider is configured or the dashboard's "allow anonymous clients" option is on. If the publisher's app requires Steam or custom auth, the server rejects the login. That's a server-side setting nothing on the client can override; the failed `Authenticate` shows in the log regardless of `VerboseLog`. Use your own AppIds plus the worker in that case.
+
+For Bolt, this is pass-through only: the plugin does not implement Bolt matchmaking or relay. `[Bolt] KeepGameApp=1` leaves the game's Bolt AppId alone and asks the shared Photon hooks to use anonymous auth where they apply. This is experimental and will not work if Bolt's app requires a different authentication flow.
 
 ### Player display name (Steam username)
 
