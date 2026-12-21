@@ -1,6 +1,11 @@
 //====== Copyright Valve Corporation, All rights reserved. ====================
 //
-// Purpose: Steam Game Search interface
+// Purpose: Steam Game Search interface (SteamMatchGameSearch001).
+//
+// Layout follows Valve's ISteamGameSearch exactly: 14 methods, no virtual
+// destructor, in this order. Steam's own adapter (CAdapterSteamGameSearch001)
+// has the same 14 slots -- tools/steam_catalog checks it. Valve dropped the
+// interface from the public headers in SDK 1.63; games built earlier still use it.
 //
 //=============================================================================
 
@@ -12,65 +17,53 @@
 
 #include "steam_api_common.h"
 
-//-----------------------------------------------------------------------------
-// Purpose: interface for Game Search
-//-----------------------------------------------------------------------------
+#ifndef UCO_EGAMESEARCHERRORCODE_DEFINED
+#define UCO_EGAMESEARCHERRORCODE_DEFINED
+enum EGameSearchErrorCode_t
+{
+	k_EGameSearchErrorCode_OK = 1,
+	k_EGameSearchErrorCode_Failed_Search_Already_In_Progress = 2,
+	k_EGameSearchErrorCode_Failed_No_Search_In_Progress = 3,
+	k_EGameSearchErrorCode_Failed_Not_Lobby_Leader = 4,
+	k_EGameSearchErrorCode_Failed_No_Host_Available = 5,
+	k_EGameSearchErrorCode_Failed_Search_Params_Invalid = 6,
+	k_EGameSearchErrorCode_Failed_Offline = 7,
+	k_EGameSearchErrorCode_Failed_NotAuthorized = 8,
+	k_EGameSearchErrorCode_Failed_Unknown_Error = 9,
+};
+
+enum EPlayerResult_t
+{
+	k_EPlayerResultFailedToConnect = 1,
+	k_EPlayerResultAbandoned = 2,
+	k_EPlayerResultKicked = 3,
+	k_EPlayerResultIncomplete = 4,
+	k_EPlayerResultCompleted = 5,
+};
+#endif
+
 class ISteamGameSearch
 {
 public:
-	virtual ~ISteamGameSearch() {}
+	// Game player APIs
+	virtual EGameSearchErrorCode_t AddGameSearchParams( const char *pchKeyToFind, const char *pchValuesToFind ) = 0;
+	virtual EGameSearchErrorCode_t SearchForGameWithLobby( CSteamID steamIDLobby, int nPlayerMin, int nPlayerMax ) = 0;
+	virtual EGameSearchErrorCode_t SearchForGameSolo( int nPlayerMin, int nPlayerMax ) = 0;
+	virtual EGameSearchErrorCode_t AcceptGame() = 0;
+	virtual EGameSearchErrorCode_t DeclineGame() = 0;
+	virtual EGameSearchErrorCode_t RetrieveConnectionDetails( CSteamID steamIDHost, char *pchConnectionDetails, int cubConnectionDetails ) = 0;
+	virtual EGameSearchErrorCode_t EndGameSearch() = 0;
 
-	// Search for a lobby matching the specified filters.  Results are returned in a LobbyMatchList_t callback.
-	// nGameFilters should be 0 if there are no game-specific filters to apply.
-	virtual void AddGameSearchParams( const char *pchKeyToFind, const char *pchValueToFind ) = 0;
-
-	// Search for a lobby based on the game's own criteria, results in a LobbyMatchList_t callback
-	virtual void SearchForLobbyWithGameFilters( CSteamID steamIDLobby, int nPlayerMin, int nPlayerMax, int nSearchSlots, int nPreferredSlots ) = 0;
-
-	// Gets the total number of players in the specified lobby
-	virtual uint32 GetTotalPlayersInLobby( CSteamID steamIDLobby ) = 0;
-
-	// Returns the number of available lobby slots minus the number of players currently in the lobby
-	virtual uint32 GetNumAvailableSlotsInLobby( CSteamID steamIDLobby ) = 0;
-
-	// Submit a result for a single player or a team
-	virtual void SubmitPlayerResult( uint64 ulSearchID, CSteamID steamIDPlayer, int nScore, EPlayerResultToken result ) = 0;
-
-	// End the game search and return the players to the lobby
-	virtual void EndGameSearch( uint64 ulSearchID ) = 0;
-
-	// Sets the game's search tags.  These will be stored and can be used for filtering.
-	virtual void SetGameTags( const char **pchGameTags, uint32 nGameTags ) = 0;
-
-	// Gets the game's search tags
-	virtual uint32 GetGameTags( char *pchGameTags, uint32 cchGameTags ) = 0;
-
-	// Gets the number of players that have been found
-	virtual uint32 GetNumPlayersSearching() = 0;
-
-	// Gets the search results for a previous search
-	virtual SteamAPICall_t RequestPlayersForLobby( uint64 ulSearchID ) = 0;
-
-	// Returns true if the game is using the older ISteamGameSearch interface
-	virtual bool IsGameSearchInProgress() = 0;
-
-	// Gets the number of players in the game search results
-	virtual uint32 GetPlayersInGameSearchResult( uint32 unSearchResultIndex ) = 0;
-
-	// Gets the player at the specified index in the game search results
-	virtual CSteamID GetPlayerInGameSearchResult( uint32 unSearchResultIndex, uint32 unPlayerIndex ) = 0;
-
-	// Gets the custom data associated with the player
-	virtual bool GetPlayerGameSearchResultData( uint32 unSearchResultIndex, uint32 unPlayerIndex, const char *pchKeyToFind, char *pchValueFound, uint32 cchValueFound ) = 0;
-
-	// Gets the number of custom data entries for the player
-	virtual uint32 GetPlayerGameSearchResultCount( uint32 unSearchResultIndex, uint32 unPlayerIndex ) = 0;
+	// Game host APIs
+	virtual EGameSearchErrorCode_t SetGameHostParams( const char *pchKey, const char *pchValue ) = 0;
+	virtual EGameSearchErrorCode_t SetConnectionDetails( const char *pchConnectionDetails, int cubConnectionDetails ) = 0;
+	virtual EGameSearchErrorCode_t RequestPlayersForGame( int nPlayerMin, int nPlayerMax, int nMaxTeamSize ) = 0;
+	virtual EGameSearchErrorCode_t HostConfirmGameStart( uint64 ullUniqueGameID ) = 0;
+	virtual EGameSearchErrorCode_t CancelRequestPlayersForGame() = 0;
+	virtual EGameSearchErrorCode_t SubmitPlayerResult( uint64 ullUniqueGameID, CSteamID steamIDPlayer, EPlayerResult_t EPlayerResult ) = 0;
+	virtual EGameSearchErrorCode_t EndGame( uint64 ullUniqueGameID ) = 0;
 };
 
-#define STEAMGAMESEARCH_INTERFACE_VERSION "STEAMGAMESEARCH_INTERFACE_VERSION001"
-
-// Global accessor
-inline ISteamGameSearch *SteamGameSearch();
-STEAM_DEFINE_INTERFACE_ACCESSOR( ISteamGameSearch *, SteamGameSearch, STEAMGAMESEARCH_INTERFACE_VERSION );
+#define STEAMGAMESEARCH_INTERFACE_VERSION "SteamMatchGameSearch001"
 
 #endif // ISTEAMGAMESEARCH_H

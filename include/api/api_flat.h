@@ -8441,106 +8441,67 @@ S_API intptr_t S_CALLTYPE SteamAPI_ISteamClient_GetISteamGameSearch(intptr_t ins
 	void* p = nullptr;
 	if (g_bClientReady && g_ClientCtx.SteamClient())
 		p = g_ClientCtx.SteamClient()->GetISteamGenericInterface(hSteamUser, hSteamPipe, pchVersion);
+	if (!p) p = &s_GameSearchStub;   // a real object: calls into it are safe
 	return (intptr_t)UCO_FlatIfaceGuard(p, "GetISteamGameSearch", pchVersion);
 }
 
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_AddGameSearchParams(intptr_t instancePtr, const char *pchKeyToFind, const char *pchValueToFind)
-{
-	if (g_bClientReady)
-		g_ClientCtx.SteamGameSearch()->AddGameSearchParams(pchKeyToFind, pchValueToFind);
-}
+static inline ISteamGameSearch* UcoGameSearch() { ISteamGameSearch* p = g_bClientReady ? g_ClientCtx.SteamGameSearch() : nullptr; return p ? p : &s_GameSearchStub; }
 
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_SearchForLobbyWithGameFilters(intptr_t instancePtr, class CSteamID steamIDLobby, int nPlayerMin, int nPlayerMax, int nSearchSlots, int nPreferredSlots)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_AddGameSearchParams(intptr_t instancePtr, const char *pchKeyToFind, const char *pchValuesToFind)
 {
-	if (g_bClientReady)
-		g_ClientCtx.SteamGameSearch()->SearchForLobbyWithGameFilters(steamIDLobby, nPlayerMin, nPlayerMax, nSearchSlots, nPreferredSlots);
+	return UcoGameSearch()->AddGameSearchParams(pchKeyToFind, pchValuesToFind);
 }
-
-S_API uint32 S_CALLTYPE SteamAPI_ISteamGameSearch_GetTotalPlayersInLobby(intptr_t instancePtr, class CSteamID steamIDLobby)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_SearchForGameWithLobby(intptr_t instancePtr, uint64 steamIDLobby, int nPlayerMin, int nPlayerMax)
 {
-	if (g_bClientReady)
-		return g_ClientCtx.SteamGameSearch()->GetTotalPlayersInLobby(steamIDLobby);
-	return 0;
+	return UcoGameSearch()->SearchForGameWithLobby(CSteamID(steamIDLobby), nPlayerMin, nPlayerMax);
 }
-
-S_API uint32 S_CALLTYPE SteamAPI_ISteamGameSearch_GetNumAvailableSlotsInLobby(intptr_t instancePtr, class CSteamID steamIDLobby)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_SearchForGameSolo(intptr_t instancePtr, int nPlayerMin, int nPlayerMax)
 {
-	if (g_bClientReady)
-		return g_ClientCtx.SteamGameSearch()->GetNumAvailableSlotsInLobby(steamIDLobby);
-	return 0;
+	return UcoGameSearch()->SearchForGameSolo(nPlayerMin, nPlayerMax);
 }
-
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_SubmitPlayerResult(intptr_t instancePtr, uint64 ulSearchID, class CSteamID steamIDPlayer, int nScore, int nResult)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_AcceptGame(intptr_t instancePtr)
 {
-	if (g_bClientReady)
-		g_ClientCtx.SteamGameSearch()->SubmitPlayerResult(ulSearchID, steamIDPlayer, nScore, nResult);
+	return UcoGameSearch()->AcceptGame();
 }
-
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_EndGameSearch(intptr_t instancePtr, uint64 ulSearchID)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_DeclineGame(intptr_t instancePtr)
 {
-	if (g_bClientReady)
-		g_ClientCtx.SteamGameSearch()->EndGameSearch(ulSearchID);
+	return UcoGameSearch()->DeclineGame();
 }
-
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_SetGameTags(intptr_t instancePtr, const char **pchGameTags, uint32 nGameTags)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_RetrieveConnectionDetails(intptr_t instancePtr, uint64 steamIDHost, char *pchConnectionDetails, int cubConnectionDetails)
 {
-	if (g_bClientReady)
-		g_ClientCtx.SteamGameSearch()->SetGameTags(pchGameTags, nGameTags);
+	return UcoGameSearch()->RetrieveConnectionDetails(CSteamID(steamIDHost), pchConnectionDetails, cubConnectionDetails);
 }
-
-S_API uint32 S_CALLTYPE SteamAPI_ISteamGameSearch_GetGameTags(intptr_t instancePtr, char *pchGameTags, uint32 cchGameTags)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_EndGameSearch(intptr_t instancePtr)
 {
-	if (g_bClientReady)
-		return g_ClientCtx.SteamGameSearch()->GetGameTags(pchGameTags, cchGameTags);
-	return 0;
+	return UcoGameSearch()->EndGameSearch();
 }
-
-S_API uint32 S_CALLTYPE SteamAPI_ISteamGameSearch_GetNumPlayersSearching(intptr_t instancePtr)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_SetGameHostParams(intptr_t instancePtr, const char *pchKey, const char *pchValue)
 {
-	if (g_bClientReady)
-		return g_ClientCtx.SteamGameSearch()->GetNumPlayersSearching();
-	return 0;
+	return UcoGameSearch()->SetGameHostParams(pchKey, pchValue);
 }
-
-S_API uint64 S_CALLTYPE SteamAPI_ISteamGameSearch_RequestPlayersForLobby(intptr_t instancePtr, uint64 ulSearchID)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_SetConnectionDetails(intptr_t instancePtr, const char *pchConnectionDetails, int cubConnectionDetails)
 {
-	if (g_bClientReady)
-		return g_ClientCtx.SteamGameSearch()->RequestPlayersForLobby(ulSearchID);
-	return 0;
+	return UcoGameSearch()->SetConnectionDetails(pchConnectionDetails, cubConnectionDetails);
 }
-
-S_API bool S_CALLTYPE SteamAPI_ISteamGameSearch_IsGameSearchInProgress(intptr_t instancePtr)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_RequestPlayersForGame(intptr_t instancePtr, int nPlayerMin, int nPlayerMax, int nMaxTeamSize)
 {
-	if (g_bClientReady)
-		return g_ClientCtx.SteamGameSearch()->IsGameSearchInProgress();
-	return false;
+	return UcoGameSearch()->RequestPlayersForGame(nPlayerMin, nPlayerMax, nMaxTeamSize);
 }
-
-S_API uint32 S_CALLTYPE SteamAPI_ISteamGameSearch_GetPlayersInGameSearchResult(intptr_t instancePtr, uint32 unSearchResultIndex)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_HostConfirmGameStart(intptr_t instancePtr, uint64 ullUniqueGameID)
 {
-	if (g_bClientReady)
-		return g_ClientCtx.SteamGameSearch()->GetPlayersInGameSearchResult(unSearchResultIndex);
-	return 0;
+	return UcoGameSearch()->HostConfirmGameStart(ullUniqueGameID);
 }
-
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_GetPlayerInGameSearchResult(intptr_t instancePtr, uint32 unSearchResultIndex, uint32 unPlayerIndex, uint64* pOutSteamID)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_CancelRequestPlayersForGame(intptr_t instancePtr)
 {
-	if (g_bClientReady && pOutSteamID)
-		*pOutSteamID = g_ClientCtx.SteamGameSearch()->GetPlayerInGameSearchResult(unSearchResultIndex, unPlayerIndex).ConvertToUint64();
+	return UcoGameSearch()->CancelRequestPlayersForGame();
 }
-
-S_API bool S_CALLTYPE SteamAPI_ISteamGameSearch_GetPlayerGameSearchResultData(intptr_t instancePtr, uint32 unSearchResultIndex, uint32 unPlayerIndex, const char *pchKeyToFind, char *pchValueFound, uint32 cchValueFound)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_SubmitPlayerResult(intptr_t instancePtr, uint64 ullUniqueGameID, uint64 steamIDPlayer, EPlayerResult_t EPlayerResult)
 {
-	if (g_bClientReady)
-		return g_ClientCtx.SteamGameSearch()->GetPlayerGameSearchResultData(unSearchResultIndex, unPlayerIndex, pchKeyToFind, pchValueFound, cchValueFound);
-	return false;
+	return UcoGameSearch()->SubmitPlayerResult(ullUniqueGameID, CSteamID(steamIDPlayer), EPlayerResult);
 }
-
-S_API uint32 S_CALLTYPE SteamAPI_ISteamGameSearch_GetPlayerGameSearchResultCount(intptr_t instancePtr, uint32 unSearchResultIndex, uint32 unPlayerIndex)
+S_API EGameSearchErrorCode_t S_CALLTYPE SteamAPI_ISteamGameSearch_EndGame(intptr_t instancePtr, uint64 ullUniqueGameID)
 {
-	if (g_bClientReady)
-		return g_ClientCtx.SteamGameSearch()->GetPlayerGameSearchResultCount(unSearchResultIndex, unPlayerIndex);
-	return 0;
+	return UcoGameSearch()->EndGame(ullUniqueGameID);
 }
 
 // ============================================================
@@ -8737,49 +8698,6 @@ S_API bool S_CALLTYPE SteamAPI_ISteamMusicRemote_PlaylistDidChange(intptr_t inst
 	if (g_bClientReady)
 		return SteamMusicRemote()->PlaylistDidChange();
 	return false;
-}
-
-// ============================================================
-// ISteamGameSearch old-version flat API exports (stub)
-// These existed in older Steam SDK but were removed/replaced.
-// ============================================================
-S_API bool S_CALLTYPE SteamAPI_ISteamGameSearch_SearchForGameSolo(intptr_t instancePtr, class CSteamID, int, int, int, int)
-{
-	return false;
-}
-S_API bool S_CALLTYPE SteamAPI_ISteamGameSearch_SearchForGameWithLobby(intptr_t instancePtr, class CSteamID, int, int, int, int)
-{
-	return false;
-}
-S_API bool S_CALLTYPE SteamAPI_ISteamGameSearch_AcceptGame(intptr_t instancePtr)
-{
-	return false;
-}
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_DeclineGame(intptr_t instancePtr)
-{
-}
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_HostConfirmGameStart(intptr_t instancePtr, uint64)
-{
-}
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_CancelRequestPlayersForGame(intptr_t instancePtr)
-{
-}
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_SetGameHostParams(intptr_t instancePtr, const char*, const char*)
-{
-}
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_SetConnectionDetails(intptr_t instancePtr, const char*, const char*)
-{
-}
-S_API bool S_CALLTYPE SteamAPI_ISteamGameSearch_RequestPlayersForGame(intptr_t instancePtr, uint64)
-{
-	return false;
-}
-S_API bool S_CALLTYPE SteamAPI_ISteamGameSearch_RetrieveConnectionDetails(intptr_t instancePtr, uint64, char*, uint32)
-{
-	return false;
-}
-S_API void S_CALLTYPE SteamAPI_ISteamGameSearch_EndGame(intptr_t instancePtr, uint64, uint64)
-{
 }
 
 // ============================================================

@@ -20,6 +20,7 @@
 #include "include/sdk/steamclientpublic.h"
 #include "include/sdk/steam_gameserver.h"
 #include "include/sdk/isteamapplist.h"
+#include "include/sdk/isteamgamesearch.h"
 
 // Steamworks interfaces are C++ virtual methods, which MSVC compiles as
 // __thiscall on x86: `this` in ECX, arguments on the stack, callee cleans.
@@ -49,45 +50,25 @@ const uint32 k_unServerFlagPrivate = 0x02;
 class CSteamAPIContext;
 extern HSteamUser g_ClientUser;
 
-class ISteamGameSearch 
-{ 
-public: 
-	virtual ~ISteamGameSearch() {} 
-	virtual void AddGameSearchParams(const char*, const char*) = 0;
-	virtual void SearchForLobbyWithGameFilters(class CSteamID, int, int, int, int) = 0;
-	virtual uint32 GetTotalPlayersInLobby(class CSteamID) = 0;
-	virtual uint32 GetNumAvailableSlotsInLobby(class CSteamID) = 0;
-	virtual void SubmitPlayerResult(uint64, class CSteamID, int, int) = 0;
-	virtual void EndGameSearch(uint64) = 0;
-	virtual void SetGameTags(const char**, uint32) = 0;
-	virtual uint32 GetGameTags(char*, uint32) = 0;
-	virtual uint32 GetNumPlayersSearching() = 0;
-	virtual uint64 RequestPlayersForLobby(uint64) = 0;
-	virtual bool IsGameSearchInProgress() = 0;
-	virtual uint32 GetPlayersInGameSearchResult(uint32) = 0;
-	virtual class CSteamID GetPlayerInGameSearchResult(uint32, uint32) = 0;
-	virtual bool GetPlayerGameSearchResultData(uint32, uint32, const char*, char*, uint32) = 0;
-	virtual uint32 GetPlayerGameSearchResultCount(uint32, uint32) = 0;
-};
-
+// Fallback when Steam won't hand out SteamMatchGameSearch001: every call reports
+// "offline", which games handle as a normal search failure.
 class CSteamGameSearchStub : public ISteamGameSearch
 {
 public:
-	virtual void AddGameSearchParams( const char *, const char * ) override {}
-	virtual void SearchForLobbyWithGameFilters( CSteamID, int, int, int, int ) override {}
-	virtual uint32 GetTotalPlayersInLobby( CSteamID ) override { return 0; }
-	virtual uint32 GetNumAvailableSlotsInLobby( CSteamID ) override { return 0; }
-	virtual void SubmitPlayerResult( uint64, CSteamID, int, int ) override {}
-	virtual void EndGameSearch( uint64 ) override {}
-	virtual void SetGameTags( const char **, uint32 ) override {}
-	virtual uint32 GetGameTags( char *, uint32 ) override { return 0; }
-	virtual uint32 GetNumPlayersSearching() override { return 0; }
-	virtual SteamAPICall_t RequestPlayersForLobby( uint64 ) override { return k_uAPICallInvalid; }
-	virtual bool IsGameSearchInProgress() override { return false; }
-	virtual uint32 GetPlayersInGameSearchResult( uint32 ) override { return 0; }
-	virtual  CSteamID GetPlayerInGameSearchResult( uint32, uint32 ) override { return k_steamIDNil; }
-	virtual bool GetPlayerGameSearchResultData( uint32, uint32, const char *, char *, uint32 ) override { return false; }
-	virtual uint32 GetPlayerGameSearchResultCount( uint32, uint32 ) override { return 0; }
+	EGameSearchErrorCode_t AddGameSearchParams( const char *, const char * ) override { return k_EGameSearchErrorCode_Failed_Offline; }
+	EGameSearchErrorCode_t SearchForGameWithLobby( CSteamID, int, int ) override { return k_EGameSearchErrorCode_Failed_Offline; }
+	EGameSearchErrorCode_t SearchForGameSolo( int, int ) override { return k_EGameSearchErrorCode_Failed_Offline; }
+	EGameSearchErrorCode_t AcceptGame() override { return k_EGameSearchErrorCode_Failed_Offline; }
+	EGameSearchErrorCode_t DeclineGame() override { return k_EGameSearchErrorCode_Failed_Offline; }
+	EGameSearchErrorCode_t RetrieveConnectionDetails( CSteamID, char *pch, int cub ) override { if (pch && cub > 0) pch[0] = 0; return k_EGameSearchErrorCode_Failed_Offline; }
+	EGameSearchErrorCode_t EndGameSearch() override { return k_EGameSearchErrorCode_Failed_No_Search_In_Progress; }
+	EGameSearchErrorCode_t SetGameHostParams( const char *, const char * ) override { return k_EGameSearchErrorCode_Failed_Offline; }
+	EGameSearchErrorCode_t SetConnectionDetails( const char *, int ) override { return k_EGameSearchErrorCode_Failed_Offline; }
+	EGameSearchErrorCode_t RequestPlayersForGame( int, int, int ) override { return k_EGameSearchErrorCode_Failed_Offline; }
+	EGameSearchErrorCode_t HostConfirmGameStart( uint64 ) override { return k_EGameSearchErrorCode_Failed_Offline; }
+	EGameSearchErrorCode_t CancelRequestPlayersForGame() override { return k_EGameSearchErrorCode_Failed_No_Search_In_Progress; }
+	EGameSearchErrorCode_t SubmitPlayerResult( uint64, CSteamID, EPlayerResult_t ) override { return k_EGameSearchErrorCode_Failed_Offline; }
+	EGameSearchErrorCode_t EndGame( uint64 ) override { return k_EGameSearchErrorCode_Failed_Offline; }
 };
 
 static CSteamGameSearchStub s_GameSearchStub;
@@ -308,7 +289,10 @@ public:
 		m_pSteamController = (ISteamController*)SteamInternal_FindOrCreateUserInterface(hUser, STEAMCONTROLLER_INTERFACE_VERSION);
 		m_pSteamUGC = (ISteamUGC*)SteamInternal_FindOrCreateUserInterface(hUser, STEAMUGC_INTERFACE_VERSION);
 		m_pSteamMusic = (ISteamMusic*)SteamInternal_FindOrCreateUserInterface(hUser, STEAMMUSIC_INTERFACE_VERSION);
-		m_pSteamGameSearch = nullptr;
+		// Valve dropped GameSearch from the SDK (1.63) but Steam still serves it.
+		m_pSteamGameSearch = (ISteamGameSearch*)SteamInternal_FindOrCreateUserInterface(hUser, STEAMGAMESEARCH_INTERFACE_VERSION);
+		if (!m_pSteamGameSearch)
+			m_pSteamGameSearch = &s_GameSearchStub;
 		m_pSteamParties = (ISteamParties*)SteamInternal_FindOrCreateUserInterface(hUser, STEAMPARTIES_INTERFACE_VERSION);
 		m_pSteamRemotePlay = (ISteamRemotePlay*)SteamInternal_FindOrCreateUserInterface(hUser, STEAMREMOTEPLAY_INTERFACE_VERSION);
 		m_pSteamTimeline = (ISteamTimeline*)SteamInternal_FindOrCreateUserInterface(hUser, STEAMTIMELINE_INTERFACE_VERSION);
