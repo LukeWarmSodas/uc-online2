@@ -105,6 +105,8 @@ S_API void* S_CALLTYPE SteamInternal_FindOrCreateUserInterface(HSteamUser hUser,
 				// Same for ISteamRemoteStorage under [Settings] LocalSaves: the
 				// version the game takes is the one whose saves must go local.
 				UcoInstallRemoteStorageHooks(pIface, ver);
+				// [Settings] RealFriendGame, on whichever SteamFriends version it is.
+				UcoInstallFriendsHooks(pIface, ver);
 				return pIface;
 			}
 

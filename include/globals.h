@@ -371,6 +371,7 @@ extern CSteamAPIContext g_ClientCtx;
 // call it as interfaces are created.
 void UcoInstallUserAuthHooks(void* pIface, const char* ver);
 void UcoInstallRemoteStorageHooks(void* pIface, const char* ver);
+void UcoInstallFriendsHooks(void* pIface, const char* ver);
 
 class CSteamAppsStub : public ISteamApps
 {

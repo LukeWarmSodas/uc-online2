@@ -124,6 +124,10 @@ internal static class Program
             .Contains("RealAppIdEnv=true"), "RealAppIdEnv=true written");
         True(ConfigBuilder.Build(game, new PatchOptions { OriginalAppId = 892970, InstallOverlayProxy = false })
             .Contains("RealAppIdEnv=false"), "RealAppIdEnv off by default");
+        True(ConfigBuilder.Build(game, new PatchOptions { OriginalAppId = 892970, InstallOverlayProxy = false, RealFriendGame = true })
+            .Contains("RealFriendGame=true"), "RealFriendGame=true written");
+        True(ConfigBuilder.Build(game, new PatchOptions { OriginalAppId = 892970, InstallOverlayProxy = false })
+            .Contains("RealFriendGame=false"), "RealFriendGame off by default");
 
         // LocalSaves is the one [Settings] toggle that defaults ON, so the default-
         // constructed options must write it as true and an explicit false must stick.

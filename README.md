@@ -137,6 +137,7 @@ All keys live under `[Settings]` unless noted.
 | `VerboseLog` | `false` | Per-frame callback traces. Very noisy — for debugging only. |
 | `LocalSaves` | `true` | Keep saves out of the spoofed AppId's shared cloud folder. See [Saves and Steam Cloud](#saves-and-steam-cloud). |
 | `RealAppIdEnv` | `false` | Show the game its real AppId in the `SteamAppId` env for a startup check. Requires `ogAppId`. |
+| `RealFriendGame` | `false` | Show friends who are on the spoofed AppId as playing this game, for games that check which game a friend is in before offering a join. A friend really playing Spacewar shows up the same way. Requires `ogAppId`. |
 | `InventoryAutoGrant` | `false` | Serve `ISteamInventory` purchases/grants from a local store. |
 | `ForceOwnership` | `true` | Answer ownership checks for the real AppId. |
 

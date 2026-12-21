@@ -255,6 +255,7 @@ public partial class MainWindow : Window
         SdrSafeCheck.IsChecked = ini.GetBool("VersionProxy", "SdrSafe", SdrCheck.IsChecked == true);
         RequireSteamCheck.IsChecked = ini.GetBool("VersionProxy", "RequireSteam", true);
         RealAppIdEnvCheck.IsChecked = ini.GetBool("Settings", "RealAppIdEnv");
+        RealFriendGameCheck.IsChecked = ini.GetBool("Settings", "RealFriendGame");
         LocalSavesCheck.IsChecked = ini.GetBool("Settings", "LocalSaves", true);
 
         // Round-trip any [DLC] entries already in the ini (everything but UnlockAll)
@@ -267,7 +268,7 @@ public partial class MainWindow : Window
         [
             "AppId", "ogAppId", "PluginsFolder", "GetStubbedLol", "LoadOverlay", "LogOverlay",
             "WarnOverlayDisabled", "VerboseLog", "ForceOwnership", "PassthroughTicket", "EmulateTicket",
-            "SDR", "InventoryAutoGrant", "Client", "RealAppIdEnv", "LocalSaves"
+            "SDR", "InventoryAutoGrant", "Client", "RealAppIdEnv", "RealFriendGame", "LocalSaves"
         ];
         AdditionalFlagsBox.Text = string.Join(Environment.NewLine, ini.GetSection("Settings")
             .Where(pair => !known.Contains(pair.Key, StringComparer.OrdinalIgnoreCase))
@@ -329,6 +330,7 @@ public partial class MainWindow : Window
             SdrSafe = SdrSafeCheck.IsChecked,
             RequireSteam = RequireSteamCheck.IsChecked == true,
             RealAppIdEnv = RealAppIdEnvCheck.IsChecked == true,
+            RealFriendGame = RealFriendGameCheck.IsChecked == true,
             LocalSaves = LocalSavesCheck.IsChecked == true,
             ManualDlc = ManualDlcBox.Text,
             LegacyClientVersion = LegacyClientBox.Text,

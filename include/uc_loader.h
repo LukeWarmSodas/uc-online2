@@ -159,6 +159,17 @@ uint32 GetOgAppId()
 		return IniReadBool("RealAppIdEnv", false);
 	}
 
+	// [Settings] RealFriendGame=true -- report friends who are on the spoofed AppId
+	// as playing the real game (ogAppId), so a game's own "is my friend in this
+	// game?" check (join-friend buttons, friend lists) sees them. Needs ogAppId set.
+	bool GetRealFriendGame()
+	{
+		if (m_IniPath[0] == '\0')
+			return false;
+
+		return IniReadBool("RealFriendGame", false);
+	}
+
 	std::vector<uint32> GetUnlockDLCAppIds()
 	{
 		std::vector<uint32> appIds;

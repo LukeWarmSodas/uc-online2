@@ -96,6 +96,7 @@ SRWLOCK g_CallbackLock;
 uint32 g_ForcedAppId = 480;
 uint32 g_OriginalAppId = 0;
 uint32 g_SteamNetworkingAppId = 0;
+bool   g_bRealFriendGame = false; // [Settings] RealFriendGame: friends on the spoofed AppId show as playing ogAppId
 bool   g_bRealAppIdEnv = false;   // [Settings] RealAppIdEnv: expose ogAppId in the SteamAppId env for a game's startup AppId check
 // [Settings] EmulateTicket -- also gates auth-session-ticket emulation
 // (see the ISteamUser hooks further down).
@@ -528,6 +529,13 @@ BOOL WINAPI DllMain(HMODULE hModule, DWORD dwReason, LPVOID lpReserved)
 		{
 			UCOLOG("[UCOnline2] RealAppIdEnv=yes ignored: ogAppId is required");
 			g_bRealAppIdEnv = false;
+		}
+
+		g_bRealFriendGame = s_PluginLoader.GetRealFriendGame();
+		if (g_bRealFriendGame && g_OriginalAppId == 0)
+		{
+			UCOLOG("[UCOnline2] RealFriendGame=yes ignored: ogAppId is required");
+			g_bRealFriendGame = false;
 		}
 
 		s_PluginLoader.GetClientVersion(g_LegacyClientVersion, sizeof(g_LegacyClientVersion));
@@ -1458,6 +1466,119 @@ static bool                g_bSubscribedLoggedFirst      = false;
 static bool                g_bDlcLoggedFirst             = false;
 static bool                g_bDlcCountLoggedFirst        = false;
 
+// [Settings] RealFriendGame. Every UCO2 player is "playing Spacewar" as far as
+// Steam is concerned, so a game asking which game a friend is in sees the spoofed
+// AppId and hides its join-friend option (or the friend entirely). Report the real
+// game instead. Only the AppId bits of a plain app game id are touched, and only
+// when they are the spoofed AppId; everything else passes through unchanged.
+// Side effect: a friend genuinely playing the spoofed app (Spacewar) also shows
+// as playing this game.
+typedef bool (UCO_THISCALL *Fn_GetFriendGamePlayed)(void* pThis UCO_EDX, CSteamID steamIDFriend,
+                                                    FriendGameInfo_t* pFriendGameInfo);
+// Every SteamFriends version's slot points at the same forwarding code (see
+// UcoIsForwardingThunk), so one original serves all of them.
+static Fn_GetFriendGamePlayed g_pfnOriginalGetFriendGamePlayed = nullptr;
+static bool                   g_bFriendGameLoggedFirst         = false;
+
+static bool UCO_THISCALL Hooked_GetFriendGamePlayed(void* pThis UCO_EDX, CSteamID steamIDFriend,
+                                                    FriendGameInfo_t* pFriendGameInfo)
+{
+    const bool inGame = g_pfnOriginalGetFriendGamePlayed(pThis UCO_EDX_ARG, steamIDFriend, pFriendGameInfo);
+    if (!inGame || !pFriendGameInfo || g_OriginalAppId == 0)
+        return inGame;
+
+    uint64 id = pFriendGameInfo->m_gameID.ToUint64();
+    const uint32 appId = (uint32)(id & 0xFFFFFFull);
+    const uint32 type  = (uint32)((id >> 24) & 0xFFull);         // 0 = k_EGameIDTypeApp
+    if (type == 0 && appId == g_ForcedAppId && appId != g_OriginalAppId)
+    {
+        id = (id & ~0xFFFFFFull) | (g_OriginalAppId & 0xFFFFFFu);
+        pFriendGameInfo->m_gameID = CGameID(id);
+        if (!g_bFriendGameLoggedFirst)
+        {
+            UCOLOG("[UCOnline2] RealFriendGame: a friend in AppId %u reported as playing %u",
+                appId, g_OriginalAppId);
+            g_bFriendGameLoggedFirst = true;
+        }
+    }
+    return inGame;
+}
+
+// Many steamclient adapter methods are nothing but a forward to an inner object:
+//     x64: mov rcx,[rcx+8] ; mov rax,[rcx] ; jmp [rax+N]
+//     x86: [push ebp ; mov ebp,esp] mov ecx,[ecx+4] ; ... call/jmp through [eax+N]
+// The linker folds identical ones, so ONE body serves unrelated interfaces: in
+// steamclient64 2026-12 the body behind ISteamFriends::GetFriendGamePlayed is also
+// ISteamRemoteStorage::IsCloudEnabledForAccount, ISteamMatchmaking::DeleteLobbyData,
+// ISteamNetworkingSockets::GetAuthenticationStatus and more; the one behind
+// ISteamUser::TerminateGameConnection is also ISteamMatchmaking::SetLobbyMemberData.
+// An inline hook on such a body fires for all of them, so for any method that starts
+// like a forwarder we replace the entry in that interface's own vtable instead.
+// (Patching an unshared forwarder that way is just as correct, so the test can be loose.)
+static bool UcoIsForwardingThunk(const void* p)
+{
+    if (!p || IsBadReadPtr(p, 8)) return false;
+    const uint8_t* b = (const uint8_t*)p;
+#ifdef _WIN64
+    return b[0] == 0x48 && b[1] == 0x8B && b[2] == 0x49 && b[3] == 0x08;      // mov rcx,[rcx+8]
+#else
+    if (b[0] == 0x55 && b[1] == 0x8B && b[2] == 0xEC) b += 3;                 // push ebp; mov ebp,esp
+    return b[0] == 0x8B && b[1] == 0x49 && b[2] == 0x04;                      // mov ecx,[ecx+4]
+#endif
+}
+
+// Point vt[idx] at detour; *original receives what was there (callable as-is).
+// Idempotent: a slot already pointing at detour is left alone.
+static bool UcoPatchVtableSlot(void** vt, int idx, void* detour, void** original)
+{
+    if (vt[idx] == detour) return true;
+    DWORD old = 0;
+    if (!VirtualProtect(&vt[idx], sizeof(void*), PAGE_READWRITE, &old)) return false;
+    if (original) *original = vt[idx];
+    vt[idx] = detour;
+    VirtualProtect(&vt[idx], sizeof(void*), old, &old);
+    return true;
+}
+
+// SteamFriends013 and 018 have GetFriendGamePlayed at slot 7; 014-017 at slot 8
+// (gbe_fork sdk headers; 017/018 also checked against steamclient64's vtables).
+void UcoInstallFriendsHooks(void* pIface, const char* ver)
+{
+    if (!g_bRealFriendGame || !pIface || !ver || g_OriginalAppId == 0 ||
+        g_OriginalAppId == g_ForcedAppId || _strnicmp(ver, "SteamFriends0", 13) != 0)
+        return;
+    const int n = atoi(ver + 12);
+    const int slot = (n == 13 || n == 18) ? 7 : (n >= 14 && n <= 17) ? 8 : -1;
+    if (slot < 0)
+    {
+        UCOLOG("[UCOnline2] RealFriendGame: %s layout unknown -- not hooked", ver);
+        return;
+    }
+    void** vt = *reinterpret_cast<void***>(pIface);
+    void* target = vt[slot];
+    if (target == (void*)&Hooked_GetFriendGamePlayed)
+        return;
+    bool ok;
+    if (UcoIsForwardingThunk(target))
+    {
+        void* orig = nullptr;
+        ok = UcoPatchVtableSlot(vt, slot, (void*)&Hooked_GetFriendGamePlayed, &orig);
+        if (ok && !g_pfnOriginalGetFriendGamePlayed)
+            g_pfnOriginalGetFriendGamePlayed = (Fn_GetFriendGamePlayed)orig;
+    }
+    else
+    {
+        MH_Initialize();
+        void* orig = nullptr;
+        MH_STATUS s = MH_CreateHook(target, (void*)&Hooked_GetFriendGamePlayed, &orig);
+        ok = (s == MH_OK && MH_EnableHook(target) == MH_OK) || s == MH_ERROR_ALREADY_CREATED;
+        if (s == MH_OK && !g_pfnOriginalGetFriendGamePlayed)
+            g_pfnOriginalGetFriendGamePlayed = (Fn_GetFriendGamePlayed)orig;
+    }
+    UCOLOG("[UCOnline2] RealFriendGame: %s on %s (vtable[%d]); friends on AppId %u show as playing %u",
+        ok ? "hooked" : "FAILED to hook", ver, slot, g_ForcedAppId, g_OriginalAppId);
+}
+
 // Many games gate multiplayer behind "do you actually own this AppId?"
 // via ISteamApps::BIsSubscribedApp(GetAppID()). Real Steam answers
 // false because the user owns Spacewar (480), not the real AppId.
@@ -2025,6 +2146,16 @@ void UcoInstallUserAuthHooks(void* pIface, const char* ver)
         ++applicable;
         void* target = vt[it.index];
         void* dummyOriginal = nullptr;             // detours never call through
+        // TerminateGameConnection's body is a forwarder shared with e.g.
+        // ISteamMatchmaking::SetLobbyMemberData: patch this vtable's slot only.
+        if (UcoIsForwardingThunk(target))
+        {
+            if (UcoPatchVtableSlot(vt, it.index, it.detour, &dummyOriginal))
+                ++ok;
+            else
+                UCOLOG("[UCOnline2] %s: failed to patch %s (vtable[%d])", ver, it.name, it.index);
+            continue;
+        }
         MH_STATUS st = MH_CreateHook(target, it.detour, &dummyOriginal);
         if (st == MH_ERROR_ALREADY_CREATED)        // shared impl across versions
         {
@@ -2203,6 +2334,20 @@ void UcoInstallRemoteStorageHooks(void* pIface, const char* ver)
         ++applicable;
         void* target = vt[it.index];
         void* original = nullptr;
+        // A shared forwarding body (IsCloudEnabledForAccount shares one with
+        // ISteamFriends::GetFriendGamePlayed): patch this vtable's slot only.
+        if (UcoIsForwardingThunk(target))
+        {
+            if (UcoPatchVtableSlot(vt, it.index, it.detour, &original))
+                ++ok;
+            else
+                UCOLOG("[UCOnline2] %s: failed to patch %s (vtable[%d])", ver, it.name, it.index);
+            if (it.index == L.count)       srcCount = original;
+            if (it.index == L.nameAndSize) srcNameAndSize = original;
+            if (it.index == L.read)        srcRead = original;
+            if (it.index == L.timestamp)   srcTimestamp = original;
+            continue;
+        }
         MH_STATUS st = MH_CreateHook(target, it.detour, &original);
         // The detours never call through, but the on-demand save import does: it
         // reads the spoofed app's real bucket through these three trampolines.
@@ -2313,6 +2458,16 @@ void InstallSteamSpoofHooks()
             installed, (int)(sizeof(hooks) / sizeof(hooks[0])),
             UcoDlcStore::UnlockAll() ? 1 : 0, UcoDlcStore::Count());
     }
+
+    // ISteamFriends vtable, declaration order from include/sdk/isteamfriends.h:
+    //   0:GetPersonaName  1:GetPersonaState  2:GetFriendCount  3:GetFriendByIndex
+    //   4:GetFriendRelationship  5:GetFriendPersonaState  6:GetFriendPersonaName
+    //   7:GetFriendGamePlayed
+    // Slot 7 is ours because api_client.h pins SteamFriends018. Inline hook on the
+    // method body, like the ISteamApps hooks above, so a game holding another
+    // SteamFriends version is covered wherever steamclient shares the body.
+    if (bSpoofAppId && g_ClientCtx.SteamFriends())
+        UcoInstallFriendsHooks(g_ClientCtx.SteamFriends(), STEAMFRIENDS_INTERFACE_VERSION);
 
     // ISteamUser auth hooks are installed per-interface, not here -- see
     // UcoInstallUserAuthHooks. The game frequently uses a DIFFERENT interface

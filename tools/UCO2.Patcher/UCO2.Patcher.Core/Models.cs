@@ -114,6 +114,9 @@ public sealed class PatchOptions
     // [Settings] RealAppIdEnv -- expose ogAppId in the SteamAppId env for games that
     // read it at startup and quit if it isn't their real AppId (e.g. Valheim).
     public bool RealAppIdEnv { get; set; }
+    // [Settings] RealFriendGame -- friends on the spoofed AppId show as playing the
+    // real game, for games that check which game a friend is in before offering a join.
+    public bool RealFriendGame { get; set; }
     // [Settings] LocalSaves -- DEFAULT ON. Steam Cloud is bound to the RUNNING
     // app, so without this every UCO2 game shares the spoofed AppId's one
     // remote folder and games that pick a common save name overwrite each other.
