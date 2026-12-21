@@ -170,6 +170,15 @@ UCO2_HOOKS = {
 }
 
 
+def source_rank(source):
+    """Which header wins for the same version: newer SDK (3) > include/sdk (2) > gbe_fork (1)."""
+    if source.startswith('sdk:'):
+        return 3
+    if source.startswith('include/sdk'):
+        return 2
+    return 1
+
+
 def find_method(methods, name):
     """Exact name, else the SDK's renamed form (InitiateGameConnection_DEPRECATED)."""
     if name in methods:
@@ -201,6 +210,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--gbe', default=os.path.join(os.path.dirname(REPO), 'gbe_fork', 'sdk', 'steam'))
     ap.add_argument('--sdk', default=os.path.join(REPO, 'include', 'sdk'))
+    ap.add_argument('--newsdk', action='append',
+                    help='a newer Steamworks SDK public/steam folder: adds versions UCO2\'s headers lack '
+                         '(default: ~/Downloads/sdk/public/steam if present)')
     ap.add_argument('--steamclient', action='append')
     ap.add_argument('--check', action='store_true',
                     help='exit 1 if a UCO2-hooked method is missing or shares non-forwarder code with another interface')
@@ -210,6 +222,12 @@ def main():
         r'C:/Program Files (x86)/Steam/steamclient.dll') if os.path.exists(p)]
 
     templates = version_templates(a.sdk)
+    newsdks = a.newsdk or [p for p in (os.path.join(os.path.expanduser('~'), 'Downloads', 'sdk', 'public', 'steam'),)
+                           if os.path.isdir(p)]
+    for d in newsdks:
+        for fam, opts in version_templates(d).items():
+            templates.setdefault(fam, [])
+            templates[fam] += [o for o in opts if o not in templates[fam]]
     catalog = {}  # version string -> entry
 
     def norm(version_string):
@@ -227,13 +245,32 @@ def main():
             return
         s, digits = match[0]
         ver = s[:-len(digits)] + number_str.zfill(len(digits))
-        if ver in catalog and catalog[ver]['source'].startswith('include/sdk'):
-            return  # our current SDK wins over gbe_fork's copy
+        if ver in catalog and source_rank(catalog[ver]['source']) >= source_rank(source):
+            return  # a newer SDK's header for that exact version wins, then ours, then gbe_fork's
         catalog[ver] = {'class': re.sub(r'\d+$', '', cls), 'number': int(number_str),
                         'source': source, 'methods': methods}
         ranks = overload_rank(methods)
         if any(ranks):
             catalog[ver]['overloads'] = {str(i): 'declared %d of %d' % r for i, r in enumerate(ranks) if r}
+
+    # Newer Steamworks SDKs: unnumbered classes, number from that SDK's own #define
+    for d in newsdks:
+        nt = version_templates(d)
+        for f in sorted(os.listdir(d)):
+            if not re.fullmatch(r'isteam[a-z]+\.h', f):
+                continue
+            for cls, methods in parse_classes(os.path.join(d, f)).items():
+                key = cls[len('ISteam'):].lower()
+                for s, digits in nt.get(f[:-2], []):
+                    if norm(s) == key or norm(s).endswith(key):
+                        ver = s
+                        if True:  # runs first, so nothing to override yet
+                            catalog[ver] = {'class': cls, 'number': int(digits), 'source': 'sdk:' + f,
+                                            'methods': methods}
+                            ranks = overload_rank(methods)
+                            if any(ranks):
+                                catalog[ver]['overloads'] = {str(i): 'declared %d of %d' % r
+                                                             for i, r in enumerate(ranks) if r}
 
     # Older versions from gbe_fork (classes named ISteamFriends017 etc.)
     if os.path.isdir(a.gbe):
@@ -245,12 +282,13 @@ def main():
                 if m:
                     add(m.group(1), methods, m.group(2), 'gbe_fork:' + f)
     # Current versions from our SDK (unnumbered classes; number from the #define)
+    own = version_templates(a.sdk)
     for f in sorted(os.listdir(a.sdk)):
         if not re.fullmatch(r'isteam[a-z]+\.h', f):
             continue
         for cls, methods in parse_classes(os.path.join(a.sdk, f)).items():
             key = cls[len('ISteam'):].lower()
-            for s, digits in templates.get(f[:-2], []):
+            for s, digits in own.get(f[:-2], []):
                 if norm(s) == key or norm(s).endswith(key):
                     add(cls, methods, digits, 'include/sdk/' + f)
 

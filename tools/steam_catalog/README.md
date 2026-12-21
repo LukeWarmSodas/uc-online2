@@ -7,7 +7,8 @@ installed `steamclient64.dll` and `steamclient.dll`.
     python -I tools/steam_catalog/build_catalog.py           # regenerate
     python -I tools/steam_catalog/build_catalog.py --check   # also fail on unsafe hook slots
 
-Sources: our `include/sdk` headers for the newest version of each interface, gbe_fork's
+Sources, highest priority first: a newer Steamworks SDK's `public/steam` (`--newsdk`, default
+`~/Downloads/sdk/public/steam`; 1.65 as of 2026-12), our `include/sdk` headers, then gbe_fork's
 `sdk/steam/isteam*NNN.h` for older ones (path: `--gbe`, default `../gbe_fork/sdk/steam`).
 Nothing is copied from either into UCO2 -- the headers are only read.
 
