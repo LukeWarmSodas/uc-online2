@@ -56,8 +56,9 @@ public partial class MainWindow : Window
             FolderHintText.Text = "Scan complete";
             EngineValue.Text = scan.EngineLabel;
             ExecutableValue.Text = scan.ExecutablePath;
-            SteamApiValue.Text = scan.SteamApiPaths.Count > 1
-                ? $"{scan.SteamApiPath}  (+{scan.SteamApiPaths.Count - 1} more — all replaced)"
+            int extra = scan.SteamApiPaths.Count - 1 + scan.X86SteamApiPaths.Count;
+            SteamApiValue.Text = extra > 0
+                ? $"{scan.SteamApiPath}  (+{extra} more{(scan.X86SteamApiPaths.Count > 0 ? $", {scan.X86SteamApiPaths.Count} of them 32-bit" : "")} — all replaced)"
                 : scan.SteamApiPath;
             ConfigValue.Text = scan.ConfigDirectory;
             ServicesValue.Text = scan.BackendLabel;

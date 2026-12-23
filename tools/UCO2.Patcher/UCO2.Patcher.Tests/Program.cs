@@ -13,7 +13,8 @@ internal static class Program
         if (args.Length == 2 && args[0].Equals("--scan", StringComparison.OrdinalIgnoreCase))
         {
             GameScanResult result = await new GameScanner().ScanAsync(args[1]);
-            Console.WriteLine($"{result.EngineLabel}|{result.ExecutablePath}|{result.SteamApiPath}|{result.BackendLabel}");
+            Console.WriteLine($"{result.EngineLabel}|{result.ExecutablePath}|{result.SteamApiPath}|{result.BackendLabel}|x64 copies={result.SteamApiPaths.Count}|x86 copies={result.X86SteamApiPaths.Count}");
+            foreach (string p in result.SteamApiPaths.Concat(result.X86SteamApiPaths)) Console.WriteLine("  " + p);
             return 0;
         }
 
@@ -37,6 +38,7 @@ internal static class Program
             TestPhotonVerboseConfig(root);
             TestBoltDetection(root);
             TestAdvancedAndProxyConfig(root);
+            await TestMixedArchitectureSteamApis(root);
             await TestSelfUpdateLayout(root);
             await TestBackupRestoreAndPackage(root);
             Console.WriteLine($"PASS: {passed} tests");
@@ -644,6 +646,38 @@ internal static class Program
         await backups.RestoreAsync(snapshot.ManifestPath);
         Equal("original", await File.ReadAllTextAsync(target), "Original restored");
         True(!File.Exists(Path.Combine(gameRoot, "union-crax.ini")), "Created file removed on restore");
+        passed++;
+    }
+
+    // Wallpaper Engine layout: both Steam DLL pairs in two bin folders, no engine.
+    private static async Task TestMixedArchitectureSteamApis(string root)
+    {
+        string game = Path.Combine(root, "mixedarch");
+        string dist = Path.Combine(game, "distribution", "bin");
+        string rootBin = Path.Combine(game, "bin");
+        Directory.CreateDirectory(dist);
+        Directory.CreateDirectory(rootBin);
+        foreach (string dir in new[] { dist, rootBin })
+        {
+            await File.WriteAllTextAsync(Path.Combine(dir, "steam_api64.dll"), "x64");
+            await File.WriteAllTextAsync(Path.Combine(dir, "steam_api.dll"), "x86");
+        }
+        await File.WriteAllTextAsync(Path.Combine(dist, "ui.exe"), "exe");
+
+        GameScanResult scan = await new GameScanner().ScanAsync(game);
+        Equal(GameArchitecture.X64, scan.Architecture, "Mixed folder is 64-bit");
+        Equal(2, scan.SteamApiPaths.Count, "Both 64-bit copies found");
+        Equal(2, scan.X86SteamApiPaths.Count, "Both 32-bit copies found");
+
+        string artifacts = Path.Combine(root, "mixedarch-artifacts");
+        Directory.CreateDirectory(Path.Combine(artifacts, "x64"));
+        Directory.CreateDirectory(Path.Combine(artifacts, "x86"));
+        await File.WriteAllTextAsync(Path.Combine(artifacts, "x64", "steam_api64.dll"), "uco64");
+        await File.WriteAllTextAsync(Path.Combine(artifacts, "x86", "steam_api.dll"), "uco86");
+        PatchPlan plan = new PatchPlanner(new ArtifactLocator(artifacts)).Create(scan, new PatchOptions { AppId = 480, OriginalAppId = 431960 });
+        var replaced = plan.Operations.Where(o => o.Kind == PatchOperationKind.ReplaceFile && o.TargetPath.StartsWith(game, StringComparison.OrdinalIgnoreCase)).ToList();
+        Equal(2, replaced.Count(o => Path.GetFileName(o.TargetPath) == "steam_api.dll" && o.SourcePath!.EndsWith(Path.Combine("x86", "steam_api.dll"))), "32-bit copies get the x86 build");
+        Equal(2, replaced.Count(o => Path.GetFileName(o.TargetPath) == "steam_api64.dll" && o.SourcePath!.EndsWith(Path.Combine("x64", "steam_api64.dll"))), "64-bit copies get the x64 build");
         passed++;
     }
 

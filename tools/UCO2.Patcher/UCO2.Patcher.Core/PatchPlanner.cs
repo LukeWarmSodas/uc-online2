@@ -34,6 +34,24 @@ public sealed class PatchPlanner(ArtifactLocator artifacts)
             });
         }
 
+        // 32-bit copies in a 64-bit folder get the x86 build: leaving one on
+        // Valve's DLL means whatever loads it talks to Steam as the real app.
+        if (game.X86SteamApiPaths.Count > 0)
+        {
+            string? x86Source = artifacts.FindSteamApi(GameArchitecture.X86);
+            if (x86Source is null)
+                warnings.Add($"{game.X86SteamApiPaths.Count} 32-bit steam_api.dll file(s) were found, but the x86 UCOnline2 build is missing beside the patcher, so they are left as they are.");
+            else
+                foreach (string target in game.X86SteamApiPaths)
+                    operations.Add(new PatchOperation
+                    {
+                        Kind = PatchOperationKind.ReplaceFile,
+                        SourcePath = x86Source,
+                        TargetPath = target,
+                        Description = $"Install {Path.GetFileName(target)} (32-bit, {Path.GetFileName(Path.GetDirectoryName(target))})"
+                    });
+        }
+
         operations.Add(new PatchOperation
         {
             Kind = PatchOperationKind.WriteText,

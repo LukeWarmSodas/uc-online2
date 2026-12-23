@@ -108,6 +108,11 @@ public sealed class GameScanner
             ? archApis.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
             : [steamApi];
 
+        // A 64-bit folder can still hold 32-bit Steam DLLs that something loads.
+        IReadOnlyList<string> x86Extras = architecture == GameArchitecture.X64
+            ? x86Apis.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
+            : [];
+
         return new GameScanResult
         {
             GameDirectory = root,
@@ -115,6 +120,7 @@ public sealed class GameScanner
             Architecture = architecture,
             SteamApiPath = steamApi,
             SteamApiPaths = steamApiPaths,
+            X86SteamApiPaths = x86Extras,
             ExecutablePath = executable,
             ConfigDirectory = configDirectory,
             UnityDataDirectory = unityData,

@@ -63,6 +63,10 @@ public sealed class GameScanResult
     // one in the root AND one under Data/Plugins/x86_64; the engine loads the
     // Data/Plugins copy, so we replace them ALL rather than guess which is live.
     public IReadOnlyList<string> SteamApiPaths { get; init; } = [];
+    // 32-bit steam_api.dll copies in a 64-bit game folder. Apps with both 32- and
+    // 64-bit parts (Wallpaper Engine ships both pairs, in two bin folders) load
+    // either, so these get the x86 build. Empty for ordinary games.
+    public IReadOnlyList<string> X86SteamApiPaths { get; init; } = [];
     public required string ExecutablePath { get; init; }
     public required string ConfigDirectory { get; init; }
     public string? UnityDataDirectory { get; init; }
