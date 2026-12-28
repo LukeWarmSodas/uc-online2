@@ -221,6 +221,68 @@ static void __cdecl Hooked_QueryMappings(void* H, const void* O, void* CD, void*
     g_o_QueryMappings(H, O, c, (void*)&OnQueryMappings);
 }
 
+// --- EOS_Connect_VerifyIdToken --------------------------------------------
+//
+// Some games (7 Days to Die) verify their OWN id token right after login and
+// refuse to finish unless the callback reports a linked external account:
+//
+//     else if (!_callbackData.IsAccountInfoPresent)
+//         Log.Error("[EOS] VerifyIdToken failed: No account info");   // login dies
+//
+// A Device ID user has no linked account, so EOS verifies the token (Success)
+// but with IsAccountInfoPresent=false. We fill in a Steam account -- the local
+// player's real SteamID -- so the game accepts its own identity and logs in.
+//
+// This is the login-identity counterpart of the account-lookup hooks above:
+// same fiction (anonymous user has a Steam account), a different EOS call.
+//
+// Callback-info layout from Epic's C# bindings (Connect.VerifyIdTokenCallbackInfo):
+//   +0 ResultCode(i32) +8 ClientData +16 ProductUserId +24 IsAccountInfoPresent(i32)
+//   +28 AccountIdType(i32) +32 AccountId +40 Platform +48 DeviceType ...
+static Fn_EosOp g_o_VerifyIdToken = nullptr;
+static void*    g_VerifyHandle = nullptr;   // Connect handle, for GetLoggedInUserByIndex
+
+struct VerifyCtx { void* cd; Fn_EosCb cb; std::string id; };
+
+static void __cdecl OnVerifyIdToken(const void* d)
+{
+    uint8_t* p = (uint8_t*)d;                       // the SDK's own callback struct, writable
+    VerifyCtx* c = *(VerifyCtx**)(p + 8);
+    const int32_t rc = *(const int32_t*)p;
+    int32_t* present = (int32_t*)(p + 24);
+
+    // Only our own anonymous user, only when Epic really gave no account.
+    if (rc == EOS_RC_Success && *present == 0 &&
+        InterlockedCompareExchange(&g_bDoDeviceIdLogin, 0, 0)) {
+        EOS_ProductUserId puid = *(EOS_ProductUserId*)(p + 16);
+        std::string ps = PuidStr(puid);
+        const bool local = g_pfn_LoggedInUser && !ps.empty() &&
+                           PuidStr(g_pfn_LoggedInUser(g_VerifyHandle, 0)) == ps;
+        if (!ps.empty()) {
+            c->id = std::to_string(SteamIdFor(ps, local));
+            *present                      = 1;                   // IsAccountInfoPresent
+            *(int32_t*)(p + 28)           = EOS_EAT_STEAM;       // AccountIdType
+            *(const char**)(p + 32)       = c->id.c_str();       // AccountId (real SteamID)
+            *(const char**)(p + 40)       = "STEAM";             // Platform
+            EnterCriticalSection(&g_AcctCs);
+            const bool first = g_AcctLogged.insert("verify:" + ps).second;
+            LeaveCriticalSection(&g_AcctCs);
+            if (first)
+                LOG("[EOSAuth] SteamAccounts: VerifyIdToken for %s player %s had no account "
+                    "-- reporting Steam %s.", local ? "local" : "remote", ps.c_str(), c->id.c_str());
+        }
+    }
+    *(void**)(p + 8) = c->cd;        // restore the game's ClientData
+    if (c->cb) c->cb(p);
+    delete c;                        // c->id outlives the game's synchronous marshal above
+}
+
+static void __cdecl Hooked_VerifyIdToken(void* H, const void* O, void* CD, void* CB)
+{
+    g_VerifyHandle = H;
+    g_o_VerifyIdToken(H, O, new VerifyCtx{ CD, (Fn_EosCb)CB, {} }, (void*)&OnVerifyIdToken);
+}
+
 static void InstallSteamAccountHooks(HMODULE hEos)
 {
     InitializeCriticalSection(&g_AcctCs);
@@ -246,4 +308,13 @@ static void InstallSteamAccountHooks(HMODULE hEos)
         if (k.orig == (void**)&g_o_AcctRelease) { LOG("[EOSAuth] SteamAccounts disabled."); return; }
     }
     LOG("[EOSAuth] SteamAccounts: %d account lookup hooks installed.", ok);
+
+    // VerifyIdToken is async (wraps the completion delegate), so it is not a
+    // plain replacement like the lookups above -- install it on its own.
+    void* fn = (void*)GetProcAddress(hEos, "EOS_Connect_VerifyIdToken");
+    if (fn && MH_CreateHook(fn, (void*)&Hooked_VerifyIdToken, (void**)&g_o_VerifyIdToken) == MH_OK
+           && MH_EnableHook(fn) == MH_OK)
+        LOG("[EOSAuth] SteamAccounts: VerifyIdToken hook installed.");
+    else
+        LOG("[EOSAuth] EOS_Connect_VerifyIdToken: %s", fn ? "hook failed" : "not exported");
 }
