@@ -990,7 +990,26 @@ bool CCallbackDispatcher::DispatchToTarget(int iCallback, void* pvData, uint32 c
 	return true;
 }
 
-void CCallbackDispatcher::DrainSynthetic(bool bServer)
+// The call results waiting on a completion. Snapshot first: ExecuteCallResult
+// re-enters and edits m_CallResultMap (it retires the fired entry).
+size_t CCallbackDispatcher::RunCallResultsFor(HSteamPipe hPipe, const SteamAPICallCompleted_t& done)
+{
+	std::vector<std::pair<SteamAPICall_t, CCallbackBase*> > matches;
+	for (auto it = m_CallResultMap.begin(); it != m_CallResultMap.end(); ++it)
+	{
+		if (!it->second)
+			continue;
+		if (done.m_hAsyncCall == it->first &&
+			done.m_iCallback == it->second->GetICallback() &&
+			done.m_cubParam == (uint32)it->second->GetCallbackSizeBytes())
+			matches.push_back(*it);
+	}
+	for (size_t i = 0; i < matches.size(); ++i)
+		ExecuteCallResult(hPipe, matches[i].first, matches[i].second);
+	return matches.size();
+}
+
+void CCallbackDispatcher::DrainSynthetic(bool bServer, HSteamPipe hPipe)
 {
 	// Snapshot the due entries under the lock, then dispatch them still holding
 	// it -- same discipline as DispatchFrame, so a callback cannot be destroyed
@@ -1012,6 +1031,32 @@ void CCallbackDispatcher::DrainSynthetic(bool bServer)
 		UcoPendingCallback fire = p;                 // copy: the vector is edited below
 		m_Synthetic.erase(m_Synthetic.begin() + (ptrdiff_t)i);
 
+		// A completion for a call WE made (LocalSaves, inventory, Workshop): run the
+		// CCallResult the game registered for it, as DispatchFrame does for Steam's.
+		// This used to go to DispatchToTarget, which only knows plain callbacks, so
+		// every such result was dropped (Mouse X's preview download). The game
+		// registers the call result just AFTER our call returns, so a completion
+		// that finds nothing waits and retries for up to ~2 s.
+		if (fire.iCallback == SteamAPICallCompleted_t::k_iCallback && fire.data.size() == sizeof(SteamAPICallCompleted_t))
+		{
+			SteamAPICallCompleted_t done;
+			memcpy(&done, fire.data.data(), sizeof(done));
+			const bool ours = UcoInvEmu::IsOurCall(done.m_hAsyncCall) || UcoCloudEmu::IsOurCall(done.m_hAsyncCall);
+			if (RunCallResultsFor(hPipe, done) > 0)
+			{
+				UCOLOG("[UCOnline2] synthetic call result %llu (cb %d) delivered",
+					(unsigned long long)done.m_hAsyncCall, done.m_iCallback);
+				continue;
+			}
+			if (ours && fire.retries < 100)
+			{
+				fire.retries++;
+				fire.dueTick = now + 20;
+				m_Synthetic.push_back(fire);
+				continue;
+			}
+		}
+
 		const bool ran = DispatchToTarget(fire.iCallback, fire.data.empty() ? nullptr : fire.data.data(),
 		                                  (uint32)fire.data.size(), fire.user, fire.bServer);
 		UCOLOG("[UCOnline2] synthetic callback -> %d %s",
@@ -1023,7 +1068,7 @@ void CCallbackDispatcher::DispatchFrame(HSteamPipe hPipe, bool bServer)
 {
 	// Before the early return below: Steam having nothing pending must not stop
 	// our own queued callbacks from being delivered.
-	DrainSynthetic(bServer);
+	DrainSynthetic(bServer, hPipe);
 
 	if (!m_pfnBGetCallback || !m_pfnFreeLastCallback || !m_pfnGetAPICallResult)
 		return;
@@ -1048,24 +1093,7 @@ void CCallbackDispatcher::DispatchFrame(HSteamPipe hPipe, bool bServer)
 	{
 		SteamAPICallCompleted_t* pCompleted = (SteamAPICallCompleted_t*)msg.m_pubParam;
 
-		// Snapshot first: ExecuteCallResult re-enters and edits m_CallResultMap
-		// (it retires the fired entry), which would invalidate a live iterator.
-		std::vector<std::pair<SteamAPICall_t, CCallbackBase*> > matches;
-		for (auto it = m_CallResultMap.begin(); it != m_CallResultMap.end(); ++it)
-		{
-			if (!it->second)
-				continue;
-
-			if (pCompleted->m_hAsyncCall == it->first &&
-				pCompleted->m_iCallback == it->second->GetICallback() &&
-				pCompleted->m_cubParam == (uint32)it->second->GetCallbackSizeBytes())
-			{
-				matches.push_back(*it);
-			}
-		}
-
-		for (size_t i = 0; i < matches.size(); ++i)
-			ExecuteCallResult(hPipe, matches[i].first, matches[i].second);
+		RunCallResultsFor(hPipe, *pCompleted);
 	}
 	else
 	{
@@ -1093,7 +1121,7 @@ void CCallbackDispatcher::DispatchFrame(HSteamPipe hPipe, bool bServer)
 
 void CCallbackDispatcher::DispatchFrameSafe(HSteamPipe hPipe, bool bServer)
 {
-	try { DrainSynthetic(bServer); } catch (...) { }
+	try { DrainSynthetic(bServer, hPipe); } catch (...) { }
 
 	if (!m_pfnBGetCallback || !m_pfnFreeLastCallback || !m_pfnGetAPICallResult)
 		return;
@@ -2792,8 +2820,9 @@ void UcoInstallUgcHooks(void* pIface, const char* ver)
 // ------------------------------------------------------------
 typedef SteamAPICall_t (UCO_THISCALL *PfnRsUgcDownload)(void* UCO_EDX, UGCHandle_t, uint32);
 typedef int32 (UCO_THISCALL *PfnRsUgcRead)(void* UCO_EDX, UGCHandle_t, void*, int32, uint32, EUGCReadAction);
+typedef bool  (UCO_THISCALL *PfnRsGetUgcDetails)(void* UCO_EDX, UGCHandle_t, AppId_t*, char**, int32*, CSteamID*);
 
-struct UcoRsPreviewOriginals { void** vt; void* download; void* read; };
+struct UcoRsPreviewOriginals { void** vt; void* download; void* read; void* details; };
 static UcoRsPreviewOriginals s_RsPrevOrig[8];
 static volatile LONG         s_RsPrevOrigCount = 0;
 static std::mutex            s_PreviewLock;
@@ -2868,24 +2897,45 @@ static int32 UCO_THISCALL Hooked_RS_UGCRead(void* self UCO_EDX, UGCHandle_t h, v
     return (o && o->read) ? ((PfnRsUgcRead)o->read)(self UCO_EDX_ARG, h, pv, cub, offset, action) : 0;
 }
 
+// After the download a game asks for the file's size, name and owner before it
+// reads (Mouse X: "Failed to get details" without this).
+static bool UCO_THISCALL Hooked_RS_GetUGCDetails(void* self UCO_EDX, UGCHandle_t h, AppId_t* pApp,
+    char** ppName, int32* pSize, CSteamID* pOwner)
+{
+    const uint64 item = UcoWorkshop::ItemForPreview(h);
+    if (item)
+    {
+        static char s_name[] = "preview";      // the caller keeps the pointer
+        const UcoWorkshop::Meta m = UcoWorkshop::MetaOf(item);
+        if (pApp)   *pApp = g_OriginalAppId ? g_OriginalAppId : g_ForcedAppId;
+        if (ppName) *ppName = s_name;
+        if (pSize)  *pSize = (int32)(m.previewSize > 0x7fffffffull ? 0x7fffffffull : m.previewSize);
+        if (pOwner) pOwner->SetFromUint64(m.owner);
+        return true;
+    }
+    const UcoRsPreviewOriginals* o = UcoRsPrevOrig(self);
+    return (o && o->details) ? ((PfnRsGetUgcDetails)o->details)(self UCO_EDX_ARG, h, pApp, ppName, pSize, pOwner) : false;
+}
+
 void UcoInstallWorkshopPreviewHooks(void* pIface, const char* ver)
 {
     if (!pIface || !ver || !UcoWorkshop::Active() || _strnicmp(ver, "STEAMREMOTESTORAGE_INTERFACE_VERSION", 36) != 0) return;
     const int n = atoi(ver + 36);
-    if (n < 13 || n > 16) return;          // 013-016: UGCDownload 24, UGCRead 27 (tools/steam_catalog)
+    if (n < 13 || n > 16) return;          // 013-016: UGCDownload 24, GetUGCDetails 26, UGCRead 27 (tools/steam_catalog)
     void** vt = *reinterpret_cast<void***>(pIface);
     static std::mutex s_lock;
     std::lock_guard<std::mutex> g(s_lock);
     if (UcoRsPrevOrig(pIface)) return;
     const LONG idx = InterlockedCompareExchange(&s_RsPrevOrigCount, 0, 0);
     if (idx >= (LONG)(sizeof(s_RsPrevOrig) / sizeof(s_RsPrevOrig[0]))) return;
-    UcoRsPreviewOriginals o = { vt, vt[24], vt[27] };
+    UcoRsPreviewOriginals o = { vt, vt[24], vt[27], vt[26] };
     s_RsPrevOrig[idx] = o;
     InterlockedExchange(&s_RsPrevOrigCount, idx + 1);
     int ok = 0;
     ok += UcoPatchVtableSlot(vt, 24, (void*)&Hooked_RS_UGCDownload, nullptr) ? 1 : 0;
     ok += UcoPatchVtableSlot(vt, 27, (void*)&Hooked_RS_UGCRead, nullptr) ? 1 : 0;
-    UCOLOG("[UCOnline2] Workshop: %d/2 preview hooks on %s", ok, ver);
+    ok += UcoPatchVtableSlot(vt, 26, (void*)&Hooked_RS_GetUGCDetails, nullptr) ? 1 : 0;
+    UCOLOG("[UCOnline2] Workshop: %d/3 preview hooks on %s", ok, ver);
 }
 
 // ------------------------------------------------------------

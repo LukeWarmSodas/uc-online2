@@ -253,8 +253,25 @@ Folder=uco_workshop         ; optional: relative to the ini, or an absolute path
 Each item's files go in `<Folder>\<id>\`, laid out exactly as Steam's own
 `steamapps\workshop\content\<appid>\<id>\`. UCO2 answers `GetNumSubscribedItems`,
 `GetSubscribedItems`, `GetItemState`, `GetItemInstallInfo`, `GetItemDownloadInfo` and
-`DownloadItem` for the listed ids. Everything else (browsing, titles, previews, votes)
-still goes to real Steam.
+`DownloadItem` for the listed ids.
+
+Most games then ask Steam for each item's details (title, uploader, preview), and Steam
+refuses that while the game runs as the spoofed AppId, so the item would still not
+appear. UCO2 answers those itself for listed items: the details query, the Subscribed
+list, the preview image download and the vote lookup. Browsing the Workshop for other
+items still goes to real Steam.
+
+The details come from two optional files the patcher saves beside each item folder (not
+inside it, so a game scanning the item doesn't see them):
+
+| File | Holds |
+|---|---|
+| `<Folder>\<id>.ini` | `[Item]` Title, Description, Owner, Tags, Created, Updated, PreviewUrl, PreviewHandle |
+| `<Folder>\<id>.preview` | The preview image |
+
+The patcher fills them from Steam's public item-details API after a download. Without
+them an item still works, with a blank uploader, tags and preview. The title shown is the
+`[Workshop]` name, else the one in `<id>.ini`.
 
 **Getting the files.** The patcher's *Steam Workshop* panel takes the item ids (or
 Workshop links), and **Download with SteamCMD** fetches them with Valve's SteamCMD and
@@ -268,7 +285,7 @@ To check what was picked up, look in `%TEMP%/uc_online2.log` for:
 
 ```
 [UCOnline2] Workshop: 2 listed item(s), folder C:\Games\Example\uco_workshop
-[UCOnline2] Workshop: 6/6 ISteamUGC hooks on STEAMUGC_INTERFACE_VERSION021 (2 listed item(s), ...)
+[UCOnline2] Workshop: 13/13 ISteamUGC hooks on STEAMUGC_INTERFACE_VERSION021 (2 listed item(s), ...)
 [UCOnline2] Workshop: game asked for its items (GetNumSubscribedItems) -- reporting 2 listed item(s) ...
 ```
 

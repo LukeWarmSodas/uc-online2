@@ -31,6 +31,7 @@ struct UcoPendingCallback
 	HSteamUser           user = 0;
 	bool                 bServer = false;
 	ULONGLONG            dueTick = 0;   // GetTickCount64() before which it must not fire
+	int                  retries = 0;   // a call completion waiting for its call result to register
 };
 
 typedef bool (S_CALLTYPE* Fn_BGetCallback)(HSteamPipe hPipe, CallbackMsg_t* pMsg);
@@ -98,7 +99,9 @@ public:
 	bool TryGetSyntheticForManual(bool bServer, CallbackMsg_t* pMsg);
 	bool FreeManualSynthetic();
 	// Deliver any queued callbacks that are due. Called at the top of dispatch.
-	void DrainSynthetic(bool bServer);
+	void DrainSynthetic(bool bServer, HSteamPipe hPipe = 0);
+	// Run the call results registered for a SteamAPICallCompleted_t. Returns how many.
+	size_t RunCallResultsFor(HSteamPipe hPipe, const SteamAPICallCompleted_t& done);
 	// Shared by real and synthetic delivery so both obey the same matching rules.
 	bool DispatchToTarget(int iCallback, void* pvData, uint32 cubData,
 	                      HSteamUser user, bool bServer);
