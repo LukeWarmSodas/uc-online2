@@ -68,6 +68,7 @@ public:
         std::lock_guard<std::recursive_mutex> g(Lock());
         Items().clear();
         Cache().clear();
+        MetaCache().clear();
         Root().clear();
         if (!iniPath || !iniPath[0]) return;
 
@@ -177,6 +178,128 @@ public:
         return true;
     }
 
+    // What the DLL needs to answer a UGC query for a listed item locally (the
+    // game's own query to Steam fails while it runs as the spoofed AppId).
+    struct Details
+    {
+        std::string title;          // the ini name, or "Workshop item <id>"
+        std::string primaryFile;    // the item's only top-level file, else empty
+        uint64_t    primarySize = 0;
+        uint64_t    totalSize = 0;
+        uint32_t    timestamp = 0;  // newest write time, Unix seconds
+        bool        installed = false;
+    };
+
+    // Steam's own data for an item, saved by the patcher beside its folder as
+    // <Folder>\<id>.ini ([Item] section) plus the preview image <Folder>\<id>.preview.
+    // Beside, not inside: a game that scans the item folder must not see extra files.
+    // Everything is optional; an item without it just has blank details.
+    struct Meta
+    {
+        std::string title, description, tags, previewUrl, previewPath;
+        uint64_t    owner = 0, previewHandle = 0, previewSize = 0;
+        uint32_t    created = 0, updated = 0, votesUp = 0, votesDown = 0;
+    };
+
+    static std::string MetaPath(uint64_t id)    { return RootFolder() + "\\" + std::to_string(id) + ".ini"; }
+    static std::string PreviewPath(uint64_t id) { return RootFolder() + "\\" + std::to_string(id) + ".preview"; }
+
+    static Meta MetaOf(uint64_t id)
+    {
+        {
+            std::lock_guard<std::recursive_mutex> g(Lock());
+            auto it = MetaCache().find(id);
+            if (it != MetaCache().end()) return it->second;
+        }
+        Meta m;
+        // Read as raw UTF-8 bytes. GetPrivateProfileStringA would push a BOM-less
+        // file through the ANSI code page and mangle non-ASCII titles.
+        const std::map<std::string, std::string> kv = ReadItemSection(MetaPath(id));
+        auto str = [&](const char* key) -> std::string {
+            auto it = kv.find(key);
+            return it == kv.end() ? std::string() : it->second;
+        };
+        auto num = [&](const char* key) -> uint64_t { return _strtoui64(str(key).c_str(), nullptr, 10); };
+        if (!kv.empty())
+        {
+            m.title       = str("Title");
+            m.description = Unescape(str("Description"));
+            m.tags        = str("Tags");
+            m.previewUrl  = str("PreviewUrl");
+            m.owner       = num("Owner");
+            m.created     = (uint32_t)num("Created");
+            m.updated     = (uint32_t)num("Updated");
+            m.votesUp     = (uint32_t)num("VotesUp");
+            m.votesDown   = (uint32_t)num("VotesDown");
+            m.previewHandle = num("PreviewHandle");
+        }
+        // The preview is only offered when its image is on disk to serve.
+        WIN32_FILE_ATTRIBUTE_DATA d = {};
+        const std::string prev = PreviewPath(id);
+        if (m.previewHandle && GetFileAttributesExA(prev.c_str(), GetFileExInfoStandard, &d)
+            && !(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        {
+            m.previewPath = prev;
+            m.previewSize = ((uint64_t)d.nFileSizeHigh << 32) | d.nFileSizeLow;
+        }
+        else
+            m.previewHandle = 0;
+        std::lock_guard<std::recursive_mutex> g(Lock());
+        MetaCache()[id] = m;
+        return m;
+    }
+
+    // The listed item whose preview image has this UGC handle (0 if none).
+    static uint64_t ItemForPreview(uint64_t hPreview)
+    {
+        if (!hPreview) return 0;
+        for (uint32_t i = 0; i < Count(); ++i)
+        {
+            const uint64_t id = IdAt(i);
+            if (MetaOf(id).previewHandle == hPreview) return id;
+        }
+        return 0;
+    }
+
+    static bool DetailsOf(uint64_t id, Details& out)
+    {
+        out = Details();
+        std::string name;
+        {
+            std::lock_guard<std::recursive_mutex> g(Lock());
+            const Item* it = Find(id);
+            if (!it) return false;
+            name = it->name;
+        }
+        const Meta m = MetaOf(id);
+        out.title = !name.empty() ? name : !m.title.empty() ? m.title : "Workshop item " + std::to_string(id);
+        out.installed = Installed(id);
+        if (!out.installed) return true;
+        const std::string folder = FolderOf(id);
+        const Stats s = StatsOf(id, folder);
+        out.totalSize = s.size;
+        out.timestamp = s.timestamp;
+        out.primarySize = s.size;
+        // A single-file item (a skin, a map) names that file, like a legacy item.
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA((folder + "\\*").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            int files = 0, dirs = 0;
+            std::string only; uint64_t onlySize = 0;
+            do {
+                if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { ++dirs; continue; }
+                ++files;
+                only = fd.cFileName;
+                onlySize = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+            if (files == 1 && dirs == 0) { out.primaryFile = only; out.primarySize = onlySize; }
+        }
+        return true;
+    }
+
 private:
     struct Stats { uint64_t size = 0; uint32_t timestamp = 0; };
 
@@ -184,6 +307,68 @@ private:
     static std::vector<Item>&           Items() { static std::vector<Item> v; return v; }
     static std::string&                 Root()  { static std::string s; return s; }
     static std::map<uint64_t, Stats>&   Cache() { static std::map<uint64_t, Stats> m; return m; }
+    static std::map<uint64_t, Meta>&    MetaCache() { static std::map<uint64_t, Meta> m; return m; }
+
+    // key=value lines of the [Item] section (keys as the patcher writes them),
+    // values trimmed. A UTF-8 BOM is skipped.
+    static std::map<std::string, std::string> ReadItemSection(const std::string& path)
+    {
+        std::map<std::string, std::string> kv;
+        HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f == INVALID_HANDLE_VALUE) return kv;
+        std::string text;
+        LARGE_INTEGER sz = {};
+        if (GetFileSizeEx(f, &sz) && sz.QuadPart > 0 && sz.QuadPart < 1024 * 1024)
+        {
+            text.resize((size_t)sz.QuadPart);
+            DWORD got = 0;
+            if (!ReadFile(f, &text[0], (DWORD)text.size(), &got, nullptr)) got = 0;
+            text.resize(got);
+        }
+        CloseHandle(f);
+        if (text.size() >= 3 && (uint8_t)text[0] == 0xEF && (uint8_t)text[1] == 0xBB && (uint8_t)text[2] == 0xBF)
+            text.erase(0, 3);
+        bool inItem = false;
+        size_t pos = 0;
+        while (pos < text.size())
+        {
+            size_t end = text.find('\n', pos);
+            if (end == std::string::npos) end = text.size();
+            std::string line = text.substr(pos, end - pos);
+            pos = end + 1;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            size_t a = line.find_first_not_of(" \t");
+            if (a == std::string::npos) continue;
+            line.erase(0, a);
+            if (line[0] == ';' || line[0] == '#') continue;
+            if (line[0] == '[') { inItem = _stricmp(line.c_str(), "[Item]") == 0; continue; }
+            if (!inItem) continue;
+            const size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string key = line.substr(0, eq), val = line.substr(eq + 1);
+            while (!key.empty() && (key.back() == ' ' || key.back() == '\t')) key.pop_back();
+            while (!val.empty() && (val.back() == ' ' || val.back() == '\t')) val.pop_back();
+            const size_t v = val.find_first_not_of(" \t");
+            kv[key] = v == std::string::npos ? std::string() : val.substr(v);
+        }
+        return kv;
+    }
+
+    // The patcher writes line breaks in a description as \n (and a backslash as \\).
+    static std::string Unescape(const std::string& s)
+    {
+        std::string out; out.reserve(s.size());
+        for (size_t i = 0; i < s.size(); ++i)
+        {
+            if (s[i] == '\\' && i + 1 < s.size())
+            {
+                const char c = s[++i];
+                out += (c == 'n') ? '\n' : c;
+            }
+            else out += s[i];
+        }
+        return out;
+    }
 
     static const Item* Find(uint64_t id)
     {

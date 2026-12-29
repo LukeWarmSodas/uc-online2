@@ -103,12 +103,51 @@ int main()
     CHECK(UcoWorkshop::DownloadInfo(3861680154ull, &done, &total) && done == 350 && total == 350);
     CHECK(!UcoWorkshop::DownloadInfo(3859836045ull, &done, &total));
 
+    // Details for the local query answers.
+    UcoWorkshop::Details det;
+    CHECK(UcoWorkshop::DetailsOf(3861680154ull, det));
+    CHECK(det.title == "Cartoon cursor" && det.installed);
+    CHECK(det.totalSize == 350 && det.timestamp > 1700000000u);
+    CHECK(det.primaryFile.empty() && det.primarySize == 350);   // a file AND a folder: no single file
+    CHECK(UcoWorkshop::DetailsOf(3860381491ull, det));
+    CHECK(det.title == "Workshop item 3860381491" && det.installed && det.totalSize == 0);
+    CHECK(UcoWorkshop::DetailsOf(3859836045ull, det));
+    CHECK(det.title == "Missing on disk" && !det.installed && det.totalSize == 0);
+    CHECK(!UcoWorkshop::DetailsOf(42, det));
+
+    // Steam metadata beside the folder (<root>\\<id>.ini + <id>.preview).
+    WriteFile(root + "\\3861680154.ini",
+        "[Item]\r\nTitle=From Steam\r\nDescription=Line one\\nLine two \\\\ ok\r\n"
+        "Owner=76561199843706798\r\nTags=Pixel Art,Anime\r\nCreated=1797860776\r\nUpdated=1797860999\r\n"
+        "VotesUp=13\r\nVotesDown=2\r\nPreviewUrl=https://example.invalid/p\r\nPreviewHandle=13131550288826557608\r\n");
+    WriteFile(root + "\\3861680154.preview", std::string(40, 'p'));
+    WriteFile(root + "\\3860381491.ini", "\xEF\xBB\xBF[Other]\r\nTitle=wrong\r\n[Item]\r\nTitle = Hollow \xC3\xA9\xE6\xBC\xA2\r\nPreviewHandle=99\r\n");   // BOM, UTF-8, no image on disk
+    UcoWorkshop::Load(ini.c_str());   // metadata is cached per item; the DLL reads it once, after patching
+    UcoWorkshop::Meta meta = UcoWorkshop::MetaOf(3861680154ull);
+    CHECK(meta.title == "From Steam" && meta.owner == 76561199843706798ull);
+    CHECK(meta.description == "Line one\nLine two \\ ok");
+    CHECK(meta.tags == "Pixel Art,Anime" && meta.created == 1797860776u && meta.updated == 1797860999u);
+    CHECK(meta.votesUp == 13 && meta.votesDown == 2 && meta.previewUrl == "https://example.invalid/p");
+    CHECK(meta.previewHandle == 13131550288826557608ull && meta.previewSize == 40);
+    CHECK(UcoWorkshop::MetaOf(3860381491ull).previewHandle == 0);      // image missing: no preview offered
+    CHECK(UcoWorkshop::MetaOf(3859836045ull).owner == 0);              // no metadata file at all
+    CHECK(UcoWorkshop::ItemForPreview(13131550288826557608ull) == 3861680154ull);
+    CHECK(UcoWorkshop::ItemForPreview(99) == 0 && UcoWorkshop::ItemForPreview(0) == 0);
+    CHECK(UcoWorkshop::DetailsOf(3861680154ull, det) && det.title == "Cartoon cursor");   // the ini name wins
+    CHECK(UcoWorkshop::DetailsOf(3860381491ull, det) && det.title == "Hollow \xC3\xA9\xE6\xBC\xA2");   // else Steam's title, UTF-8 bytes intact
+
     // --- absolute folder ---
     const std::string abs = base + "\\elsewhere";
     CreateDirectoryA(abs.c_str(), nullptr);
     CreateDirectoryA((abs + "\\777").c_str(), nullptr);
+    WriteFile(abs + "\\777\\skin.curskin", std::string(12, 'c'));
     WriteFile(ini, "[Workshop]\r\nFolder=" + abs + "\\\r\n777=\r\n");
     UcoWorkshop::Load(ini.c_str());
+    {
+        UcoWorkshop::Details one;
+        CHECK(UcoWorkshop::DetailsOf(777, one));
+        CHECK(one.primaryFile == "skin.curskin" && one.primarySize == 12 && one.totalSize == 12);   // single-file item
+    }
     printf("absolute folder\n");
     CHECK(UcoWorkshop::RootFolder() == abs);                // trailing slash dropped
     CHECK(UcoWorkshop::Count() == 1 && UcoWorkshop::Installed(777));

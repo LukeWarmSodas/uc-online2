@@ -395,7 +395,9 @@ S_API ISteamUtils* S_CALLTYPE SteamAPI_ISteamClient_GetISteamUtils(intptr_t inst
 	}
 	if (g_bClientReady == false)
 		__debugbreak();
-	return (ISteamUtils*)UCO_FlatIfaceGuard(g_ClientCtx.SteamClient()->GetISteamUtils(hSteamPipe, pchVersion), "GetISteamUtils", pchVersion);
+	ISteamUtils* pUtils = g_ClientCtx.SteamClient()->GetISteamUtils(hSteamPipe, pchVersion);
+	UcoInstallUtilsCallHooks(pUtils, pchVersion);
+	return (ISteamUtils*)UCO_FlatIfaceGuard(pUtils, "GetISteamUtils", pchVersion);
 }
 S_API ISteamMatchmaking* S_CALLTYPE SteamAPI_ISteamClient_GetISteamMatchmaking(intptr_t instancePtr, HSteamUser hSteamUser, HSteamPipe hSteamPipe, const char * pchVersion)
 {
@@ -483,7 +485,9 @@ S_API ISteamRemoteStorage* S_CALLTYPE SteamAPI_ISteamClient_GetISteamRemoteStora
 	}
 	if (g_bClientReady == false)
 		__debugbreak();
-	return (ISteamRemoteStorage*)UCO_FlatIfaceGuard(g_ClientCtx.SteamClient()->GetISteamRemoteStorage(hSteamuser, hSteamPipe, pchVersion), "GetISteamRemoteStorage", pchVersion);
+	ISteamRemoteStorage* pRs = g_ClientCtx.SteamClient()->GetISteamRemoteStorage(hSteamuser, hSteamPipe, pchVersion);
+	UcoInstallWorkshopPreviewHooks(pRs, pchVersion);
+	return (ISteamRemoteStorage*)UCO_FlatIfaceGuard(pRs, "GetISteamRemoteStorage", pchVersion);
 }
 S_API ISteamScreenshots* S_CALLTYPE SteamAPI_ISteamClient_GetISteamScreenshots(intptr_t instancePtr, HSteamUser hSteamuser, HSteamPipe hSteamPipe, const char * pchVersion)
 {

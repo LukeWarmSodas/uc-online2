@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace UCO2.Patcher.Core;
@@ -126,6 +127,109 @@ public static partial class WorkshopItems
         int bracket = last.IndexOf(']', last.IndexOf(tag, StringComparison.Ordinal) + 1);
         return "SteamCMD: " + (bracket >= 0 ? last[(bracket + 1)..].Trim() : last.Trim());
     }
+
+    public const string DetailsUrl = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/";
+
+    // Steam's own data for an item: what a game shows (title, uploader, tags,
+    // description, dates, preview). Steam won't give it to the spoofed AppId at run
+    // time, so the patcher saves it beside the item as <id>.ini for UCO2 to serve.
+    public sealed record ItemDetails(ulong Id, string Title, string Description, ulong Owner,
+        string Tags, uint Created, uint Updated, string PreviewUrl, ulong PreviewHandle);
+
+    // From Steam's public Web API (no key, no login).
+    public static async Task<IReadOnlyList<ItemDetails>> FetchDetailsAsync(HttpClient http, IReadOnlyCollection<ulong> ids, CancellationToken ct = default)
+    {
+        if (ids.Count == 0) return [];
+        var form = new List<KeyValuePair<string, string>> { new("itemcount", ids.Count.ToString()) };
+        int i = 0;
+        foreach (ulong id in ids) form.Add(new($"publishedfileids[{i++}]", id.ToString()));
+        using HttpResponseMessage response = await http.PostAsync(DetailsUrl, new FormUrlEncodedContent(form), ct);
+        response.EnsureSuccessStatusCode();
+        return ParseDetails(await response.Content.ReadAsStringAsync(ct));
+    }
+
+    public static IReadOnlyList<ItemDetails> ParseDetails(string json)
+    {
+        var list = new List<ItemDetails>();
+        using JsonDocument doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("response", out JsonElement response)
+            || !response.TryGetProperty("publishedfiledetails", out JsonElement items)
+            || items.ValueKind != JsonValueKind.Array)
+            return list;
+        foreach (JsonElement item in items.EnumerateArray())
+        {
+            ulong id = U64(item, "publishedfileid");
+            // result 1 = OK; anything else (removed, private) has no details.
+            if (id == 0 || U64(item, "result") != 1) continue;
+            string tags = item.TryGetProperty("tags", out JsonElement t) && t.ValueKind == JsonValueKind.Array
+                ? string.Join(",", t.EnumerateArray().Select(x => x.TryGetProperty("tag", out JsonElement v) ? v.GetString() : null)
+                    .Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => SingleLine(x).Replace(",", " ")))
+                : "";
+            list.Add(new ItemDetails(id, SingleLine(Str(item, "title")), Str(item, "description"), U64(item, "creator"), tags,
+                (uint)U64(item, "time_created"), (uint)U64(item, "time_updated"), Str(item, "preview_url"), U64(item, "hcontent_preview")));
+        }
+        return list;
+    }
+
+    public static IReadOnlyDictionary<ulong, string> ParseTitles(string json) =>
+        ParseDetails(json).Where(d => d.Title.Length > 0).ToDictionary(d => d.Id, d => d.Title);
+
+    // <Folder>\<id>.ini, read by include/workshop_store.h (UTF-8, no BOM). A
+    // description keeps its line breaks as \n; a backslash is doubled.
+    public static string MetaIni(ItemDetails d)
+    {
+        string desc = d.Description.Replace("\\", "\\\\").Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\\n");
+        if (desc.Length > 7900) desc = desc[..7900];
+        var lines = new List<string>
+        {
+            "; Steam Workshop details for this item, written by UCO2.Patcher.",
+            "[Item]",
+            $"Title={d.Title}",
+            $"Description={desc}",
+            $"Owner={d.Owner}",
+            $"Tags={d.Tags}",
+            $"Created={d.Created}",
+            $"Updated={d.Updated}",
+            $"PreviewUrl={SingleLine(d.PreviewUrl)}",
+            $"PreviewHandle={d.PreviewHandle}",
+        };
+        return string.Join("\r\n", lines) + "\r\n";
+    }
+
+    public static string MetaPath(string root, ulong id) => Path.Combine(root, id + ".ini");
+    public static string PreviewPath(string root, ulong id) => Path.Combine(root, id + ".preview");
+
+    private static string Str(JsonElement e, string name) =>
+        e.TryGetProperty(name, out JsonElement v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+
+    // Steam sends 64-bit ids as strings and small numbers as numbers.
+    private static ulong U64(JsonElement e, string name)
+    {
+        if (!e.TryGetProperty(name, out JsonElement v)) return 0;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetUInt64(out ulong n)) return n;
+        return v.ValueKind == JsonValueKind.String && ulong.TryParse(v.GetString(), out ulong s) ? s : 0;
+    }
+
+    // The box's text with blank names filled from titles; lines that already have a
+    // name, comments and links are kept as typed (a link becomes "id=title").
+    public static string FillNames(string text, IReadOnlyDictionary<ulong, string> titles)
+    {
+        var lines = new List<string>();
+        foreach (string raw in (text ?? "").Replace("\r\n", "\n").Split('\n'))
+        {
+            IReadOnlyList<(ulong Id, string Name)> one = Parse(raw);
+            if (one.Count == 1 && one[0].Name.Length == 0 && titles.TryGetValue(one[0].Id, out string? title))
+                lines.Add($"{one[0].Id}={title}");
+            else
+                lines.Add(raw.TrimEnd());
+        }
+        while (lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    // Titles can hold ; and # (ini comment marks to UCO2) and line breaks.
+    private static string SingleLine(string? value) =>
+        (value ?? "").Replace('\r', ' ').Replace('\n', ' ').Replace(';', ',').Replace('#', ' ').Trim();
 
     // Extract steamcmd.exe from Valve's zip into steamCmdDirectory.
     public static void ExtractSteamCmd(string zipPath, string steamCmdDirectory)

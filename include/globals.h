@@ -358,6 +358,8 @@ void UcoInstallUserAuthHooks(void* pIface, const char* ver);
 void UcoInstallRemoteStorageHooks(void* pIface, const char* ver);
 void UcoInstallFriendsHooks(void* pIface, const char* ver);
 void UcoInstallUgcHooks(void* pIface, const char* ver);
+void UcoInstallUtilsCallHooks(void* pIface, const char* ver);
+void UcoInstallWorkshopPreviewHooks(void* pIface, const char* ver);
 
 class CSteamAppsStub : public ISteamApps
 {

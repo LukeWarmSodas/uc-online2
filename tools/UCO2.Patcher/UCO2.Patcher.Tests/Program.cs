@@ -235,6 +235,37 @@ internal static class Program
             "[2026-12-28 20:55:55] [AppID 4255580] Download item 3861680154 result : Failure\n");
         True(WorkshopItems.ExplainFailure(steamcmd, 4255580, 3861680154).Contains("does not own the game"), "decryption-key failure explained");
         True(WorkshopItems.ExplainFailure(steamcmd, 4255580, 999).Contains("no log entry"), "unknown item explained");
+
+        // Titles from Steam's GetPublishedFileDetails (real response shape: ids are strings).
+        IReadOnlyDictionary<ulong, string> titles = WorkshopItems.ParseTitles(
+            "{\"response\":{\"result\":1,\"resultcount\":2,\"publishedfiledetails\":[" +
+            "{\"publishedfileid\":\"3860381491\",\"result\":1,\"title\":\"HOLLOW KNIGHT; cursor #1\"}," +
+            "{\"publishedfileid\":\"5\",\"result\":9}]}}");
+        Equal(1, titles.Count, "only items with a title");
+        Equal("HOLLOW KNIGHT, cursor  1", titles[3860381491], "ini comment marks removed from title");
+        Equal(0, WorkshopItems.ParseTitles("{\"response\":{}}").Count, "empty response");
+
+        // Full details + the <id>.ini the DLL reads (real field names and types).
+        IReadOnlyList<WorkshopItems.ItemDetails> full = WorkshopItems.ParseDetails(
+            "{\"response\":{\"publishedfiledetails\":[{\"publishedfileid\":\"3860381491\",\"result\":1," +
+            "\"creator\":\"76561199843706798\",\"title\":\"HOLLOW KNIGHT\",\"description\":\"one\\r\\ntwo \\\\ x\"," +
+            "\"time_created\":1797860776,\"time_updated\":1797860999,\"preview_url\":\"https://images.steamusercontent.com/ugc/1/A/\"," +
+            "\"hcontent_preview\":\"13131550288826557608\",\"tags\":[{\"tag\":\"Pixel Art\"},{\"tag\":\"Anime\"}]}," +
+            "{\"publishedfileid\":\"7\",\"result\":9}]}}");
+        Equal(1, full.Count, "removed items skipped");
+        WorkshopItems.ItemDetails hk = full[0];
+        Equal(76561199843706798ul, hk.Owner, "creator");
+        Equal("Pixel Art,Anime", hk.Tags, "tags");
+        Equal(13131550288826557608ul, hk.PreviewHandle, "preview handle");
+        Equal(1797860999u, hk.Updated, "updated");
+        string meta = WorkshopItems.MetaIni(hk);
+        True(meta.Contains("\r\nDescription=one\\ntwo \\\\ x\r\n"), "description escaped onto one line");
+        True(meta.Contains("\r\nOwner=76561199843706798\r\n") && meta.Contains("\r\nPreviewHandle=13131550288826557608\r\n"), "owner and preview written");
+        string filled = WorkshopItems.FillNames(
+            "3860381491\n3861680154=Mine\n; note\nhttps://steamcommunity.com/sharedfiles/filedetails/?id=3860381491\n",
+            new Dictionary<ulong, string> { [3860381491] = "Hollow", [3861680154] = "Theirs" });
+        Equal(string.Join(Environment.NewLine, "3860381491=Hollow", "3861680154=Mine", "; note", "3860381491=Hollow"),
+            filled, "blank names filled, typed names and comments kept");
         passed++;
     }
 

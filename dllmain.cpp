@@ -2403,9 +2403,25 @@ typedef uint32 (UCO_THISCALL *PfnUgcGetItemState)(void* UCO_EDX, PublishedFileId
 typedef bool   (UCO_THISCALL *PfnUgcGetItemInstallInfo)(void* UCO_EDX, PublishedFileId_t, uint64*, char*, uint32, uint32*);
 typedef bool   (UCO_THISCALL *PfnUgcGetItemDownloadInfo)(void* UCO_EDX, PublishedFileId_t, uint64*, uint64*);
 typedef bool   (UCO_THISCALL *PfnUgcDownloadItem)(void* UCO_EDX, PublishedFileId_t, bool);
+typedef UGCQueryHandle_t (UCO_THISCALL *PfnUgcCreateQueryUser)(void* UCO_EDX, AccountID_t, EUserUGCList,
+    EUGCMatchingUGCType, EUserUGCListSortOrder, AppId_t, AppId_t, uint32);
+typedef UGCQueryHandle_t (UCO_THISCALL *PfnUgcCreateQueryDetails)(void* UCO_EDX, PublishedFileId_t*, uint32);
+typedef SteamAPICall_t   (UCO_THISCALL *PfnUgcSendQuery)(void* UCO_EDX, UGCQueryHandle_t);
+typedef bool             (UCO_THISCALL *PfnUgcGetQueryResult)(void* UCO_EDX, UGCQueryHandle_t, uint32, SteamUGCDetails_t*);
+typedef bool             (UCO_THISCALL *PfnUgcReleaseQuery)(void* UCO_EDX, UGCQueryHandle_t);
+typedef bool             (UCO_THISCALL *PfnUgcGetQueryPreviewURL)(void* UCO_EDX, UGCQueryHandle_t, uint32, char*, uint32);
+typedef SteamAPICall_t   (UCO_THISCALL *PfnUgcGetUserItemVote)(void* UCO_EDX, PublishedFileId_t);
 
 // The real methods, per vtable (each UGC version is its own adapter class).
-struct UcoUgcOriginals { void** vt; void* state; void* install; void* dlInfo; void* dlItem; };
+// newDetails: SteamUGCDetails_t gained m_ulTotalFilesSize in 019 (SDK 1.60);
+// an older game's struct ends before it, so only that much is written.
+struct UcoUgcOriginals
+{
+    void** vt; void* state; void* install; void* dlInfo; void* dlItem;
+    void* qUser; void* qDetails; void* qSend; void* qResult; void* qRelease;
+    void* qPreviewUrl; void* vote;
+    bool newDetails;
+};
 static UcoUgcOriginals s_UgcOrig[16];
 static volatile LONG   s_UgcOrigCount = 0;
 
@@ -2490,6 +2506,207 @@ static bool UCO_THISCALL Hooked_UGC_DownloadItem(void* self UCO_EDX, PublishedFi
     return (o && o->dlItem) ? ((PfnUgcDownloadItem)o->dlItem)(self UCO_EDX_ARG, id, bHigh) : false;
 }
 
+// ---- Item details --------------------------------------------------------
+// Most games don't stop at the subscribed ids: they ask Steam for each item's
+// details (title, file) with a UGC query and only show what comes back. Steam
+// answers that query with k_EResultFail while the process runs as the spoofed
+// AppId (seen on Mouse X), so the item never appears. A query that names a
+// listed item -- a details request for it, or the user's Subscribed list -- is
+// answered here: the handle stays Steam's own (so the game's AddRequiredTag /
+// SetReturn* calls still succeed), but Send never reaches Steam. We post the
+// SteamUGCQueryCompleted_t ourselves and fill GetQueryUGCResult from the folder.
+static std::mutex s_UgcQueryLock;
+static std::map<UGCQueryHandle_t, std::vector<PublishedFileId_t>> s_UgcQueries;
+static UGCQueryHandle_t s_UgcFakeQuery = 0x5200000000000000ULL;   // if Steam gives no handle
+
+static UGCQueryHandle_t UcoUgcTrackQuery(UGCQueryHandle_t h, std::vector<PublishedFileId_t> ids, const char* kind)
+{
+    std::lock_guard<std::mutex> g(s_UgcQueryLock);
+    if (h == k_UGCQueryHandleInvalid) h = s_UgcFakeQuery++;
+    UCOLOG("[UCOnline2] Workshop: answering %s query locally (%u item(s))", kind, (unsigned)ids.size());
+    s_UgcQueries[h] = std::move(ids);
+    return h;
+}
+
+static bool UcoUgcQueryIds(UGCQueryHandle_t h, std::vector<PublishedFileId_t>* out)
+{
+    std::lock_guard<std::mutex> g(s_UgcQueryLock);
+    auto it = s_UgcQueries.find(h);
+    if (it == s_UgcQueries.end()) return false;
+    if (out) *out = it->second;
+    return true;
+}
+
+static void UcoUgcFillDetails(PublishedFileId_t id, SteamUGCDetails_t& d)
+{
+    memset(&d, 0, sizeof(d));
+    d.m_nPublishedFileId = id;
+    UcoWorkshop::Details w;
+    if (!UcoWorkshop::DetailsOf(id, w)) { d.m_eResult = k_EResultFileNotFound; return; }
+    const AppId_t app = g_OriginalAppId ? g_OriginalAppId : g_ForcedAppId;
+    d.m_eResult          = k_EResultOK;
+    d.m_eFileType        = k_EWorkshopFileTypeCommunity;
+    d.m_nCreatorAppID    = app;
+    d.m_nConsumerAppID   = app;
+    strncpy_s(d.m_rgchTitle, sizeof(d.m_rgchTitle), w.title.c_str(), _TRUNCATE);
+    d.m_rtimeCreated     = w.timestamp;
+    d.m_rtimeUpdated     = w.timestamp;
+    d.m_rtimeAddedToUserList = w.timestamp;
+    d.m_eVisibility      = k_ERemoteStoragePublishedFileVisibilityPublic;
+    d.m_bAcceptedForUse  = true;
+    strncpy_s(d.m_pchFileName, sizeof(d.m_pchFileName), w.primaryFile.c_str(), _TRUNCATE);
+    d.m_nFileSize        = (int32)(w.primarySize > 0x7fffffffull ? 0x7fffffffull : w.primarySize);
+    d.m_ulTotalFilesSize = w.totalSize;
+
+    // Steam's own data, when the patcher saved it (<Folder>\<id>.ini): the
+    // uploader (games look up their name), tags, description, real dates and the
+    // preview image, which UGCDownload below then serves from disk.
+    const UcoWorkshop::Meta m = UcoWorkshop::MetaOf(id);
+    d.m_ulSteamIDOwner = m.owner;
+    strncpy_s(d.m_rgchDescription, sizeof(d.m_rgchDescription), m.description.c_str(), _TRUNCATE);
+    strncpy_s(d.m_rgchTags, sizeof(d.m_rgchTags), m.tags.c_str(), _TRUNCATE);
+    d.m_bTagsTruncated = m.tags.size() >= sizeof(d.m_rgchTags);
+    if (m.created) d.m_rtimeCreated = m.created;
+    if (m.updated) d.m_rtimeUpdated = m.updated;
+    d.m_unVotesUp   = m.votesUp;
+    d.m_unVotesDown = m.votesDown;
+    const uint32 votes = m.votesUp + m.votesDown;
+    d.m_flScore = votes ? (float)m.votesUp / (float)votes : 0.0f;
+    d.m_hPreviewFile = m.previewHandle;
+    d.m_nPreviewFileSize = (int32)(m.previewSize > 0x7fffffffull ? 0x7fffffffull : m.previewSize);
+}
+
+static UGCQueryHandle_t UCO_THISCALL Hooked_UGC_CreateQueryUserUGCRequest(void* self UCO_EDX,
+    AccountID_t acct, EUserUGCList list, EUGCMatchingUGCType match, EUserUGCListSortOrder sort,
+    AppId_t creator, AppId_t consumer, uint32 page)
+{
+    const UcoUgcOriginals* o = UcoUgcOrig(self);
+    UGCQueryHandle_t h = (o && o->qUser)
+        ? ((PfnUgcCreateQueryUser)o->qUser)(self UCO_EDX_ARG, acct, list, match, sort, creator, consumer, page)
+        : k_UGCQueryHandleInvalid;
+    // Only the local user's own Subscribed list is ours to answer.
+    bool mine = true;
+    if (g_ClientCtx.SteamUser())
+        mine = (acct == g_ClientCtx.SteamUser()->GetSteamID().GetAccountID());
+    if (list != k_EUserUGCList_Subscribed || !mine) return h;
+    std::vector<PublishedFileId_t> ids;
+    if (page <= 1)
+        for (uint32 i = 0; i < UcoWorkshop::Count(); ++i) ids.push_back(UcoWorkshop::IdAt(i));
+    return UcoUgcTrackQuery(h, std::move(ids), "Subscribed-list");
+}
+
+static UGCQueryHandle_t UCO_THISCALL Hooked_UGC_CreateQueryUGCDetailsRequest(void* self UCO_EDX,
+    PublishedFileId_t* pIds, uint32 n)
+{
+    const UcoUgcOriginals* o = UcoUgcOrig(self);
+    UGCQueryHandle_t h = (o && o->qDetails)
+        ? ((PfnUgcCreateQueryDetails)o->qDetails)(self UCO_EDX_ARG, pIds, n)
+        : k_UGCQueryHandleInvalid;
+    bool any = false;
+    for (uint32 i = 0; pIds && i < n && !any; ++i) any = UcoWorkshop::Has(pIds[i]);
+    if (!any) return h;   // nothing of ours: Steam's query, untouched
+    // A mixed request is answered here too; ids that aren't listed come back
+    // as k_EResultFileNotFound in their result slot.
+    return UcoUgcTrackQuery(h, std::vector<PublishedFileId_t>(pIds, pIds + n), "details");
+}
+
+static SteamAPICall_t UCO_THISCALL Hooked_UGC_SendQueryUGCRequest(void* self UCO_EDX, UGCQueryHandle_t h)
+{
+    std::vector<PublishedFileId_t> ids;
+    if (UcoUgcQueryIds(h, &ids))
+    {
+        SteamUGCQueryCompleted_t r = {};
+        r.m_handle = h;
+        r.m_eResult = k_EResultOK;
+        r.m_unNumResultsReturned = (uint32)ids.size();
+        r.m_unTotalMatchingResults = (uint32)ids.size();
+        return UcoCloudEmu::PostCallResultLocked(SteamUGCQueryCompleted_t::k_iCallback, &r, (int)sizeof(r));
+    }
+    const UcoUgcOriginals* o = UcoUgcOrig(self);
+    return (o && o->qSend) ? ((PfnUgcSendQuery)o->qSend)(self UCO_EDX_ARG, h) : k_uAPICallInvalid;
+}
+
+static bool UCO_THISCALL Hooked_UGC_GetQueryUGCResult(void* self UCO_EDX, UGCQueryHandle_t h,
+    uint32 index, SteamUGCDetails_t* pDetails)
+{
+    const UcoUgcOriginals* o = UcoUgcOrig(self);
+    std::vector<PublishedFileId_t> ids;
+    if (UcoUgcQueryIds(h, &ids))
+    {
+        if (!pDetails || index >= ids.size()) return false;
+        SteamUGCDetails_t d;
+        UcoUgcFillDetails(ids[index], d);
+        const size_t cb = (o && !o->newDetails) ? offsetof(SteamUGCDetails_t, m_ulTotalFilesSize) : sizeof(d);
+        memcpy(pDetails, &d, cb);
+        return true;
+    }
+    return (o && o->qResult) ? ((PfnUgcGetQueryResult)o->qResult)(self UCO_EDX_ARG, h, index, pDetails) : false;
+}
+
+static bool UCO_THISCALL Hooked_UGC_ReleaseQueryUGCRequest(void* self UCO_EDX, UGCQueryHandle_t h)
+{
+    bool fake = false;
+    {
+        std::lock_guard<std::mutex> g(s_UgcQueryLock);
+        auto it = s_UgcQueries.find(h);
+        if (it != s_UgcQueries.end()) { fake = (h >= 0x5200000000000000ULL && h < s_UgcFakeQuery); s_UgcQueries.erase(it); }
+    }
+    if (fake) return true;   // never Steam's
+    const UcoUgcOriginals* o = UcoUgcOrig(self);
+    return (o && o->qRelease) ? ((PfnUgcReleaseQuery)o->qRelease)(self UCO_EDX_ARG, h) : false;
+}
+
+static bool UCO_THISCALL Hooked_UGC_GetQueryUGCPreviewURL(void* self UCO_EDX, UGCQueryHandle_t h,
+    uint32 index, char* pchURL, uint32 cch)
+{
+    std::vector<PublishedFileId_t> ids;
+    if (UcoUgcQueryIds(h, &ids))
+    {
+        if (!pchURL || !cch || index >= ids.size()) return false;
+        const std::string url = UcoWorkshop::Has(ids[index]) ? UcoWorkshop::MetaOf(ids[index]).previewUrl : "";
+        strncpy_s(pchURL, cch, url.c_str(), _TRUNCATE);
+        return !url.empty();
+    }
+    const UcoUgcOriginals* o = UcoUgcOrig(self);
+    return (o && o->qPreviewUrl) ? ((PfnUgcGetQueryPreviewURL)o->qPreviewUrl)(self UCO_EDX_ARG, h, index, pchURL, cch) : false;
+}
+
+// Steam won't answer a vote lookup under the spoofed AppId: it sits ~30 s and
+// then fails k_EResultNotLoggedOn, and Mouse X holds the item until it gives up.
+// For a listed item: "not voted", at once.
+static SteamAPICall_t UCO_THISCALL Hooked_UGC_GetUserItemVote(void* self UCO_EDX, PublishedFileId_t id)
+{
+    if (UcoWorkshop::Has(id))
+    {
+        GetUserItemVoteResult_t r = {};
+        r.m_nPublishedFileId = id;
+        r.m_eResult = k_EResultOK;
+        return UcoCloudEmu::PostCallResultLocked(GetUserItemVoteResult_t::k_iCallback, &r, (int)sizeof(r));
+    }
+    const UcoUgcOriginals* o = UcoUgcOrig(self);
+    return (o && o->vote) ? ((PfnUgcGetUserItemVote)o->vote)(self UCO_EDX_ARG, id) : k_uAPICallInvalid;
+}
+
+// Query slots per version (tools/steam_catalog). CreateQueryUserUGCRequest is
+// slot 0 everywhere; 004 has no CreateQueryUGCDetailsRequest. Signatures of all
+// five are the same in every version; only SteamUGCDetails_t grew (019).
+static void UcoUgcQuerySlotsFor(int n, int& det, int& send, int& res, int& rel)
+{
+    static const int kDet[22]  = { -1,-1,-1,-1,-1, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 };
+    static const int kSend[22] = { -1,-1,-1,-1, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4 };
+    static const int kRes[22]  = { -1,-1,-1,-1, 3, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5 };
+    static const int kRel[22]  = { -1,-1,-1,-1, 4,11,11,13,13,13,13,13,14,15,15,18,18,19,19,19,21,21 };
+    det = kDet[n]; send = kSend[n]; res = kRes[n]; rel = kRel[n];
+}
+
+// GetQueryUGCPreviewURL (005+) and GetUserItemVote (006+), same signatures throughout.
+static void UcoUgcExtraSlotsFor(int n, int& previewUrl, int& vote)
+{
+    static const int kUrl[22]  = { -1,-1,-1,-1,-1, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 9, 9, 9, 9, 9, 9, 9 };
+    static const int kVote[22] = { -1,-1,-1,-1,-1,-1,39,45,50,51,52,53,54,56,57,60,62,65,65,66,69,69 };
+    previewUrl = kUrl[n]; vote = kVote[n];
+}
+
 // Slots from tools/steam_catalog (checked against steamclient64's adapters). 002/003
 // have no GetItemState and are left alone; 017's catalog header is one method short,
 // but the missing one is the LAST slot, so the Workshop slots are unaffected.
@@ -2526,9 +2743,21 @@ void UcoInstallUgcHooks(void* pIface, const char* ver)
 
     // GetNumSubscribedItems, GetSubscribedItems, GetItemState, GetItemInstallInfo,
     // GetItemDownloadInfo, DownloadItem sit in consecutive slots in every version.
-    UcoUgcOriginals o = {}; o.vt = vt;
+    const int n = atoi(ver + 26);
+    int qDet, qSend, qRes, qRel;
+    UcoUgcQuerySlotsFor(n, qDet, qSend, qRes, qRel);
+    int qUrl, qVote;
+    UcoUgcExtraSlotsFor(n, qUrl, qVote);
+    UcoUgcOriginals o = {}; o.vt = vt; o.newDetails = (n >= 19);
     struct Slot { int index; void* detour; void** original; const char* name; };
     const Slot slots[] = {
+        { qUrl,  (void*)&Hooked_UGC_GetQueryUGCPreviewURL,        &o.qPreviewUrl, "GetQueryUGCPreviewURL" },
+        { qVote, (void*)&Hooked_UGC_GetUserItemVote,              &o.vote,     "GetUserItemVote" },
+        { 0,     (void*)&Hooked_UGC_CreateQueryUserUGCRequest,    &o.qUser,    "CreateQueryUserUGCRequest" },
+        { qDet,  (void*)&Hooked_UGC_CreateQueryUGCDetailsRequest, &o.qDetails, "CreateQueryUGCDetailsRequest" },
+        { qSend, (void*)&Hooked_UGC_SendQueryUGCRequest,          &o.qSend,    "SendQueryUGCRequest" },
+        { qRes,  (void*)&Hooked_UGC_GetQueryUGCResult,            &o.qResult,  "GetQueryUGCResult" },
+        { qRel,  (void*)&Hooked_UGC_ReleaseQueryUGCRequest,       &o.qRelease, "ReleaseQueryUGCRequest" },
         { numSub,     v021 ? (void*)&Hooked_UGC_GetNumSubscribedItems021 : (void*)&Hooked_UGC_GetNumSubscribedItems, nullptr, "GetNumSubscribedItems" },
         { numSub + 1, v021 ? (void*)&Hooked_UGC_GetSubscribedItems021    : (void*)&Hooked_UGC_GetSubscribedItems,    nullptr, "GetSubscribedItems" },
         { numSub + 2, (void*)&Hooked_UGC_GetItemState,        &o.state,   "GetItemState" },
@@ -2538,18 +2767,200 @@ void UcoInstallUgcHooks(void* pIface, const char* ver)
     };
     // Record the originals BEFORE any slot points at a detour that looks them up.
     for (const Slot& s : slots)
-        if (s.original) *s.original = vt[s.index];
+        if (s.original && s.index >= 0) *s.original = vt[s.index];
     s_UgcOrig[idx] = o;
     InterlockedExchange(&s_UgcOrigCount, idx + 1);
 
-    int ok = 0;
+    int ok = 0, want = 0;
     for (const Slot& s : slots)
     {
+        if (s.index < 0) continue;   // not in this version (004: no details request)
+        ++want;
         if (UcoPatchVtableSlot(vt, s.index, s.detour, nullptr)) ++ok;
         else UCOLOG("[UCOnline2] Workshop: failed to patch %s (vtable[%d]) on %s", s.name, s.index, ver);
     }
-    UCOLOG("[UCOnline2] Workshop: %d/6 ISteamUGC hooks on %s (%u listed item(s), folder %s)",
-        ok, ver, UcoWorkshop::Count(), UcoWorkshop::RootFolder().c_str());
+    UCOLOG("[UCOnline2] Workshop: %d/%d ISteamUGC hooks on %s (%u listed item(s), folder %s)",
+        ok, want, ver, UcoWorkshop::Count(), UcoWorkshop::RootFolder().c_str());
+}
+
+// ------------------------------------------------------------
+// [Workshop] preview images: a listed item's m_hPreviewFile is Steam's real
+// handle (saved by the patcher), but Steam won't hand the file to the spoofed
+// AppId (UGCDownload -> k_EResultNotLoggedOn). The image is on disk beside the
+// item, so serve UGCDownload/UGCRead from it. RemoteStorage 013-016 only: older
+// versions take UGCDownload(h) and a 3-argument UGCRead.
+// ------------------------------------------------------------
+typedef SteamAPICall_t (UCO_THISCALL *PfnRsUgcDownload)(void* UCO_EDX, UGCHandle_t, uint32);
+typedef int32 (UCO_THISCALL *PfnRsUgcRead)(void* UCO_EDX, UGCHandle_t, void*, int32, uint32, EUGCReadAction);
+
+struct UcoRsPreviewOriginals { void** vt; void* download; void* read; };
+static UcoRsPreviewOriginals s_RsPrevOrig[8];
+static volatile LONG         s_RsPrevOrigCount = 0;
+static std::mutex            s_PreviewLock;
+static std::map<UGCHandle_t, std::vector<uint8_t>> s_PreviewData;   // downloaded, not yet closed
+
+static const UcoRsPreviewOriginals* UcoRsPrevOrig(void* self)
+{
+    void** vt = self ? *reinterpret_cast<void***>(self) : nullptr;
+    const LONG n = InterlockedCompareExchange(&s_RsPrevOrigCount, 0, 0);
+    for (LONG i = 0; i < n; ++i)
+        if (s_RsPrevOrig[i].vt == vt) return &s_RsPrevOrig[i];
+    return nullptr;
+}
+
+static SteamAPICall_t UCO_THISCALL Hooked_RS_UGCDownload(void* self UCO_EDX, UGCHandle_t h, uint32 prio)
+{
+    const uint64 item = UcoWorkshop::ItemForPreview(h);
+    if (item)
+    {
+        const UcoWorkshop::Meta m = UcoWorkshop::MetaOf(item);
+        RemoteStorageDownloadUGCResult_t r = {};
+        r.m_hFile = h;
+        r.m_nAppID = g_OriginalAppId ? g_OriginalAppId : g_ForcedAppId;
+        r.m_ulSteamIDOwner = m.owner;
+        strncpy_s(r.m_pchFileName, sizeof(r.m_pchFileName), "preview", _TRUNCATE);
+        std::vector<uint8_t> data;
+        HANDLE f = CreateFileA(m.previewPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            LARGE_INTEGER sz = {};
+            if (GetFileSizeEx(f, &sz) && sz.QuadPart > 0 && sz.QuadPart < 64ll * 1024 * 1024)
+            {
+                data.resize((size_t)sz.QuadPart);
+                DWORD got = 0;
+                if (!ReadFile(f, data.data(), (DWORD)data.size(), &got, nullptr) || got != data.size()) data.clear();
+            }
+            CloseHandle(f);
+        }
+        r.m_eResult = data.empty() ? k_EResultFileNotFound : k_EResultOK;
+        r.m_nSizeInBytes = (int32)data.size();
+        {
+            std::lock_guard<std::mutex> g(s_PreviewLock);
+            if (!data.empty()) s_PreviewData[h] = std::move(data);
+        }
+        return UcoCloudEmu::PostCallResultLocked(RemoteStorageDownloadUGCResult_t::k_iCallback, &r, (int)sizeof(r));
+    }
+    const UcoRsPreviewOriginals* o = UcoRsPrevOrig(self);
+    return (o && o->download) ? ((PfnRsUgcDownload)o->download)(self UCO_EDX_ARG, h, prio) : k_uAPICallInvalid;
+}
+
+static int32 UCO_THISCALL Hooked_RS_UGCRead(void* self UCO_EDX, UGCHandle_t h, void* pv, int32 cub, uint32 offset, EUGCReadAction action)
+{
+    {
+        std::lock_guard<std::mutex> g(s_PreviewLock);
+        auto it = s_PreviewData.find(h);
+        if (it != s_PreviewData.end())
+        {
+            const std::vector<uint8_t>& data = it->second;
+            int32 n = 0;
+            if (pv && cub > 0 && offset < data.size())
+            {
+                n = (int32)((data.size() - offset) < (size_t)cub ? (data.size() - offset) : (size_t)cub);
+                memcpy(pv, data.data() + offset, (size_t)n);
+            }
+            const bool atEnd = offset + (uint32)n >= data.size();
+            if (action == k_EUGCRead_Close || (action == k_EUGCRead_ContinueReadingUntilFinished && atEnd))
+                s_PreviewData.erase(it);
+            return n;
+        }
+    }
+    const UcoRsPreviewOriginals* o = UcoRsPrevOrig(self);
+    return (o && o->read) ? ((PfnRsUgcRead)o->read)(self UCO_EDX_ARG, h, pv, cub, offset, action) : 0;
+}
+
+void UcoInstallWorkshopPreviewHooks(void* pIface, const char* ver)
+{
+    if (!pIface || !ver || !UcoWorkshop::Active() || _strnicmp(ver, "STEAMREMOTESTORAGE_INTERFACE_VERSION", 36) != 0) return;
+    const int n = atoi(ver + 36);
+    if (n < 13 || n > 16) return;          // 013-016: UGCDownload 24, UGCRead 27 (tools/steam_catalog)
+    void** vt = *reinterpret_cast<void***>(pIface);
+    static std::mutex s_lock;
+    std::lock_guard<std::mutex> g(s_lock);
+    if (UcoRsPrevOrig(pIface)) return;
+    const LONG idx = InterlockedCompareExchange(&s_RsPrevOrigCount, 0, 0);
+    if (idx >= (LONG)(sizeof(s_RsPrevOrig) / sizeof(s_RsPrevOrig[0]))) return;
+    UcoRsPreviewOriginals o = { vt, vt[24], vt[27] };
+    s_RsPrevOrig[idx] = o;
+    InterlockedExchange(&s_RsPrevOrigCount, idx + 1);
+    int ok = 0;
+    ok += UcoPatchVtableSlot(vt, 24, (void*)&Hooked_RS_UGCDownload, nullptr) ? 1 : 0;
+    ok += UcoPatchVtableSlot(vt, 27, (void*)&Hooked_RS_UGCRead, nullptr) ? 1 : 0;
+    UCOLOG("[UCOnline2] Workshop: %d/2 preview hooks on %s", ok, ver);
+}
+
+// ------------------------------------------------------------
+// ISteamUtils call results for the calls WE complete (LocalSaves, inventory,
+// Workshop queries). The flat SteamAPI_ISteamUtils_* exports and the callback
+// dispatcher already resolve them, but a game that polls the C++ interface
+// (SteamUtils()->GetAPICallResult, as Mouse X's steamsvc does) went straight to
+// Steam, which has never heard of the handle -> "Failed to get APICallResult".
+// Vtable slots per version (not inline hooks: steamclient shares these bodies).
+// ------------------------------------------------------------
+typedef bool (UCO_THISCALL *PfnUtilsIsCallCompleted)(void* UCO_EDX, SteamAPICall_t, bool*);
+typedef ESteamAPICallFailure (UCO_THISCALL *PfnUtilsCallFailure)(void* UCO_EDX, SteamAPICall_t);
+typedef bool (UCO_THISCALL *PfnUtilsGetCallResult)(void* UCO_EDX, SteamAPICall_t, void*, int, int, bool*);
+
+struct UcoUtilsOriginals { void** vt; void* done; void* failure; void* result; };
+static UcoUtilsOriginals s_UtilsOrig[16];
+static volatile LONG     s_UtilsOrigCount = 0;
+
+static const UcoUtilsOriginals* UcoUtilsOrig(void* self)
+{
+    void** vt = self ? *reinterpret_cast<void***>(self) : nullptr;
+    const LONG n = InterlockedCompareExchange(&s_UtilsOrigCount, 0, 0);
+    for (LONG i = 0; i < n; ++i)
+        if (s_UtilsOrig[i].vt == vt) return &s_UtilsOrig[i];
+    return nullptr;
+}
+
+static bool UCO_THISCALL Hooked_Utils_IsAPICallCompleted(void* self UCO_EDX, SteamAPICall_t h, bool* pbFailed)
+{
+    if (UcoInvEmu::IsOurCall(h))   return UcoInvEmu::IsAPICallCompleted(h, pbFailed);
+    if (UcoCloudEmu::IsOurCall(h)) return UcoCloudEmu::IsAPICallCompleted(h, pbFailed);
+    const UcoUtilsOriginals* o = UcoUtilsOrig(self);
+    return (o && o->done) ? ((PfnUtilsIsCallCompleted)o->done)(self UCO_EDX_ARG, h, pbFailed) : false;
+}
+
+static ESteamAPICallFailure UCO_THISCALL Hooked_Utils_GetAPICallFailureReason(void* self UCO_EDX, SteamAPICall_t h)
+{
+    if (UcoInvEmu::IsOurCall(h) || UcoCloudEmu::IsOurCall(h)) return k_ESteamAPICallFailureNone;
+    const UcoUtilsOriginals* o = UcoUtilsOrig(self);
+    return (o && o->failure) ? ((PfnUtilsCallFailure)o->failure)(self UCO_EDX_ARG, h) : k_ESteamAPICallFailureInvalidHandle;
+}
+
+static bool UCO_THISCALL Hooked_Utils_GetAPICallResult(void* self UCO_EDX, SteamAPICall_t h, void* p, int cub, int expected, bool* pbFailed)
+{
+    if (UcoInvEmu::IsOurCall(h))   return UcoInvEmu::GetAPICallResult(h, p, cub, expected, pbFailed);
+    if (UcoCloudEmu::IsOurCall(h)) return UcoCloudEmu::GetAPICallResult(h, p, cub, expected, pbFailed);
+    const UcoUtilsOriginals* o = UcoUtilsOrig(self);
+    return (o && o->result) ? ((PfnUtilsGetCallResult)o->result)(self UCO_EDX_ARG, h, p, cub, expected, pbFailed) : false;
+}
+
+// Slots from tools/steam_catalog: 002-010 -> 11/12/13, 011 -> 10/11/12 (011
+// dropped GetCSERIPPort). 001 has no call-result methods.
+void UcoInstallUtilsCallHooks(void* pIface, const char* ver)
+{
+    if (!pIface || !ver || _strnicmp(ver, "SteamUtils", 10) != 0) return;
+    const int n = atoi(ver + 10);
+    if (n < 2 || n > 11) return;
+    const int base = (n >= 11) ? 10 : 11;
+
+    void** vt = *reinterpret_cast<void***>(pIface);
+    static std::mutex s_lock;
+    std::lock_guard<std::mutex> g(s_lock);
+    if (UcoUtilsOrig(pIface)) return;
+    const LONG idx = InterlockedCompareExchange(&s_UtilsOrigCount, 0, 0);
+    if (idx >= (LONG)(sizeof(s_UtilsOrig) / sizeof(s_UtilsOrig[0]))) return;
+
+    UcoUtilsOriginals o = { vt, vt[base], vt[base + 1], vt[base + 2] };
+    s_UtilsOrig[idx] = o;                           // before any slot points at a detour
+    InterlockedExchange(&s_UtilsOrigCount, idx + 1);
+
+    int ok = 0;
+    ok += UcoPatchVtableSlot(vt, base,     (void*)&Hooked_Utils_IsAPICallCompleted, nullptr) ? 1 : 0;
+    ok += UcoPatchVtableSlot(vt, base + 1, (void*)&Hooked_Utils_GetAPICallFailureReason, nullptr) ? 1 : 0;
+    ok += UcoPatchVtableSlot(vt, base + 2, (void*)&Hooked_Utils_GetAPICallResult, nullptr) ? 1 : 0;
+    UCOLOG("[UCOnline2] ISteamUtils call-result hooks: %d/3 on %s", ok, ver);
 }
 
 void InstallSteamSpoofHooks()
@@ -2656,8 +3067,12 @@ void InstallSteamSpoofHooks()
             STEAMREMOTESTORAGE_INTERFACE_VERSION);
 
     // [Workshop] on the ISteamUGC we hold: flat-API games reach it through ours.
+    if (g_ClientCtx.SteamUtils())
+        UcoInstallUtilsCallHooks(g_ClientCtx.SteamUtils(), STEAMUTILS_INTERFACE_VERSION);
     if (UcoWorkshop::Active() && g_ClientCtx.SteamUGC())
         UcoInstallUgcHooks(g_ClientCtx.SteamUGC(), STEAMUGC_INTERFACE_VERSION);
+    if (UcoWorkshop::Active() && g_ClientCtx.SteamRemoteStorage())
+        UcoInstallWorkshopPreviewHooks(g_ClientCtx.SteamRemoteStorage(), STEAMREMOTESTORAGE_INTERFACE_VERSION);
 }
 
 static void SteamStub_Init()

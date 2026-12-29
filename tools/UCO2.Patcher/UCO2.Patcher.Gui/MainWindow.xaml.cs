@@ -893,6 +893,39 @@ public partial class MainWindow : Window
                 Log($"Workshop {id}: {files} file(s) copied to {to}");
                 copied++;
             }
+            // Steam's details for each item (title, uploader, tags, preview). Steam won't
+            // give them to the game under the spoofed AppId, so save them beside the
+            // items for UCO2 to serve; fill blank names in the list too.
+            try
+            {
+                SetBusy(true, "Fetching item details from Steam...");
+                string root = WorkshopItems.LocalRoot(scan.ConfigDirectory, workshopFolder);
+                Directory.CreateDirectory(root);
+                using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+                IReadOnlyList<WorkshopItems.ItemDetails> details = await WorkshopItems.FetchDetailsAsync(http, items.Select(i => i.Id).ToArray());
+                int previews = 0;
+                foreach (WorkshopItems.ItemDetails d in details)
+                {
+                    await File.WriteAllTextAsync(WorkshopItems.MetaPath(root, d.Id), WorkshopItems.MetaIni(d), new System.Text.UTF8Encoding(false));
+                    if (d.PreviewHandle == 0 || !Uri.TryCreate(d.PreviewUrl, UriKind.Absolute, out Uri? url) || url.Scheme != Uri.UriSchemeHttps)
+                        continue;
+                    try
+                    {
+                        byte[] image = await http.GetByteArrayAsync(url);
+                        await File.WriteAllBytesAsync(WorkshopItems.PreviewPath(root, d.Id), image);
+                        previews++;
+                    }
+                    catch (Exception ex) { Log($"Workshop {d.Id}: preview image not saved ({ex.Message})"); }
+                }
+                Log($"Workshop: saved Steam details for {details.Count} item(s), {previews} preview image(s)");
+                IReadOnlyDictionary<ulong, string> titles = details.Where(d => d.Title.Length > 0).ToDictionary(d => d.Id, d => d.Title);
+                string filled = WorkshopItems.FillNames(WorkshopItemsBox.Text, titles);
+                if (filled != WorkshopItemsBox.Text.TrimEnd()) WorkshopItemsBox.Text = filled;
+            }
+            catch (Exception ex)
+            {
+                Log($"Workshop: could not fetch item details ({ex.Message}). Items still work, with blank titles and no previews.");
+            }
             string summary = $"Workshop: {copied} of {items.Count} item(s) ready. Patch to write them into union-crax.ini.";
             Log(summary);
             SetBusy(false);

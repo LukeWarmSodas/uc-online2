@@ -445,6 +445,13 @@ namespace UcoCloudEmu {
         return hCall;
     }
 
+    // For other emulators (the Workshop query answers): one handle space, which
+    // the dispatcher and ISteamUtils already resolve.
+    inline SteamAPICall_t PostCallResultLocked(int iCallback, const void* res, int cub) {
+        std::lock_guard<std::recursive_mutex> g(s_lock);
+        return PostCallResult(iCallback, res, cub);
+    }
+
     inline SteamAPICall_t FileWriteAsync(const char* name, const void* data, uint32 cub) {
         std::lock_guard<std::recursive_mutex> g(s_lock);
         bool ok = FileWrite(name, data, (int32)cub);
@@ -505,8 +512,10 @@ namespace UcoCloudEmu {
         auto it = s_calls.find(hCall);
         if (it == s_calls.end()) return false;
         if (pbFailed) *pbFailed = false;
+        // A game built on an older SDK has a shorter struct (e.g. no
+        // m_rgchNextCursor): give it the leading fields that fit, not nothing.
         int n = (int)it->second.second.size();
-        if (pBuf && cubBuf >= n) memcpy(pBuf, it->second.second.data(), n);
+        if (pBuf && cubBuf > 0) memcpy(pBuf, it->second.second.data(), (size_t)(cubBuf < n ? cubBuf : n));
         return true;
     }
 

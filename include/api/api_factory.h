@@ -109,6 +109,10 @@ S_API void* S_CALLTYPE SteamInternal_FindOrCreateUserInterface(HSteamUser hUser,
 				UcoInstallFriendsHooks(pIface, ver);
 				// [Workshop], on whichever ISteamUGC version the game takes.
 				UcoInstallUgcHooks(pIface, ver);
+				// Our completed calls, for games polling the C++ ISteamUtils.
+				UcoInstallUtilsCallHooks(pIface, ver);
+				// [Workshop] preview images, on whichever RemoteStorage version.
+				UcoInstallWorkshopPreviewHooks(pIface, ver);
 				return pIface;
 			}
 
