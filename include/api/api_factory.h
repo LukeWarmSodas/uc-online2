@@ -107,6 +107,8 @@ S_API void* S_CALLTYPE SteamInternal_FindOrCreateUserInterface(HSteamUser hUser,
 				UcoInstallRemoteStorageHooks(pIface, ver);
 				// [Settings] RealFriendGame, on whichever SteamFriends version it is.
 				UcoInstallFriendsHooks(pIface, ver);
+				// [Workshop], on whichever ISteamUGC version the game takes.
+				UcoInstallUgcHooks(pIface, ver);
 				return pIface;
 			}
 

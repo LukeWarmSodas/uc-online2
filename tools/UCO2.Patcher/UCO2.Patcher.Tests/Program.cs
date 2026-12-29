@@ -38,6 +38,7 @@ internal static class Program
             TestPhotonVerboseConfig(root);
             TestBoltDetection(root);
             TestAdvancedAndProxyConfig(root);
+            TestWorkshopItems(root);
             await TestMixedArchitectureSteamApis(root);
             await TestSelfUpdateLayout(root);
             await TestBackupRestoreAndPackage(root);
@@ -163,6 +164,77 @@ internal static class Program
         });
         True(merged.Contains("3000=Manual Name") && !merged.Contains("Scanned Name"), "manual DLC beats the scanner");
         True(merged.Contains("3001=Kept Name"), "scanner DLC kept when not overridden");
+        passed++;
+    }
+
+    // [Workshop]: list parsing, the ini section, folder resolution (matches the DLL),
+    // SteamCMD arguments, copying, and reading why SteamCMD failed.
+    private static void TestWorkshopItems(string root)
+    {
+        // Parsing: id=name, bare id, a Workshop link, comments, junk, zero, duplicates.
+        IReadOnlyList<(ulong Id, string Name)> items = WorkshopItems.Parse(
+            "; comment\n3861680154 = Cartoon cursor \n3860381491\n" +
+            "https://steamcommunity.com/sharedfiles/filedetails/?id=3859836045&searchtext=\n" +
+            "nope=x\n0=zero\n3861680154=again\n");
+        Equal(3, items.Count, "workshop item count");
+        Equal(3861680154ul, items[0].Id, "first id");
+        Equal("Cartoon cursor", items[0].Name, "name trimmed");
+        Equal(3860381491ul, items[1].Id, "bare id");
+        Equal(3859836045ul, items[2].Id, "id from a Workshop link");
+
+        // The ini section: only written when items are listed; Folder only when set.
+        GameScanResult game = FakeGame(root);
+        string none = ConfigBuilder.Build(game, new PatchOptions { OriginalAppId = 4255580, InstallOverlayProxy = false });
+        True(!none.Contains("[Workshop]"), "no [Workshop] without items");
+        string cfg = ConfigBuilder.Build(game, new PatchOptions
+        {
+            OriginalAppId = 4255580, InstallOverlayProxy = false,
+            WorkshopItems = "3861680154=Cartoon cursor\n3860381491",
+        });
+        True(cfg.Contains("[Workshop]") && cfg.Contains("3861680154=Cartoon cursor") && cfg.Contains("3860381491="),
+            "[Workshop] items written");
+        True(!cfg.Contains("\nFolder="), "default folder not written");
+        True(ConfigBuilder.Build(game, new PatchOptions
+            {
+                OriginalAppId = 4255580, InstallOverlayProxy = false,
+                WorkshopItems = "5", WorkshopFolder = "mods\\items",
+            }).Contains("\nFolder=mods\\items"), "custom folder written");
+
+        // Folder resolution, same rules as include/workshop_store.h.
+        Equal(Path.Combine(game.ConfigDirectory, "uco_workshop", "42"),
+            WorkshopItems.LocalFolder(game.ConfigDirectory, "", 42), "default local folder");
+        Equal(Path.Combine(game.ConfigDirectory, "mods", "42"),
+            WorkshopItems.LocalFolder(game.ConfigDirectory, "mods", 42), "relative local folder");
+        Equal(@"D:\items\42", WorkshopItems.LocalFolder(game.ConfigDirectory, @"D:\items", 42), "absolute local folder");
+
+        // SteamCMD command line; the account name is checked since it goes on it.
+        Equal("+login me_1 +workshop_download_item 4255580 1 +workshop_download_item 4255580 2 +quit",
+            WorkshopItems.SteamCmdArguments("me_1", 4255580, [1, 2]), "steamcmd arguments");
+        True(!WorkshopItems.IsValidAccountName("me +quit") && !WorkshopItems.IsValidAccountName(""), "bad account names refused");
+        bool threw = false;
+        try { WorkshopItems.SteamCmdArguments("a b", 1, [1]); } catch (ArgumentException) { threw = true; }
+        True(threw, "invalid account name throws");
+
+        // Copy replaces the destination with the downloaded tree.
+        string steamcmd = Path.Combine(root, "steamcmd");
+        string from = WorkshopItems.DownloadedFolder(steamcmd, 4255580, 7);
+        Directory.CreateDirectory(Path.Combine(from, "sub"));
+        File.WriteAllText(Path.Combine(from, "a.txt"), "a");
+        File.WriteAllText(Path.Combine(from, "sub", "b.txt"), "b");
+        string to = WorkshopItems.LocalFolder(game.ConfigDirectory, "", 7);
+        Directory.CreateDirectory(to);
+        File.WriteAllText(Path.Combine(to, "stale.txt"), "old");
+        Equal(2, WorkshopItems.CopyItem(from, to), "files copied");
+        True(File.Exists(Path.Combine(to, "sub", "b.txt")) && !File.Exists(Path.Combine(to, "stale.txt")), "copy replaces destination");
+
+        // Failure reasons from SteamCMD's workshop log (real line format).
+        Directory.CreateDirectory(Path.Combine(steamcmd, "logs"));
+        File.WriteAllText(Path.Combine(steamcmd, "logs", "workshop_log.txt"),
+            "[2026-12-28 20:55:54] [AppID 4255580] Download item 3861680154 requested by app\n" +
+            "[2026-12-28 20:55:55] [AppID 4255580] Update canceled: Failed to initialize depot 4255580, manifest 1 (Missing decryption key) (Missing decryption key)\n" +
+            "[2026-12-28 20:55:55] [AppID 4255580] Download item 3861680154 result : Failure\n");
+        True(WorkshopItems.ExplainFailure(steamcmd, 4255580, 3861680154).Contains("does not own the game"), "decryption-key failure explained");
+        True(WorkshopItems.ExplainFailure(steamcmd, 4255580, 999).Contains("no log entry"), "unknown item explained");
         passed++;
     }
 

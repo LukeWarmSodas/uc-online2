@@ -24,6 +24,8 @@ public partial class MainWindow : Window
     private string normalStatus = "Choose a game folder to begin";
     private CancellationTokenSource? appIdLookupCancellation;
     private GameScanResult? scan;
+    // [Workshop] Folder from the loaded ini, kept so re-patching doesn't drop it.
+    private string workshopFolder = "";
     private PatchPlan? plan;
 
     public MainWindow(string? initialGameDirectory = null, bool refreshFixAfterUpdate = false)
@@ -265,6 +267,12 @@ public partial class MainWindow : Window
             .Where(pair => !string.Equals(pair.Key, "UnlockAll", StringComparison.OrdinalIgnoreCase))
             .Select(pair => $"{pair.Key}={pair.Value}"));
 
+        // Same for [Workshop]: item lines into the box, Folder kept aside.
+        workshopFolder = ini.Get("Workshop", "Folder");
+        WorkshopItemsBox.Text = string.Join(Environment.NewLine, ini.GetSection("Workshop")
+            .Where(pair => !string.Equals(pair.Key, "Folder", StringComparison.OrdinalIgnoreCase))
+            .Select(pair => pair.Value.Length > 0 ? $"{pair.Key}={pair.Value}" : pair.Key));
+
         string[] known =
         [
             "AppId", "ogAppId", "PluginsFolder", "GetStubbedLol", "LoadOverlay", "LogOverlay",
@@ -334,6 +342,8 @@ public partial class MainWindow : Window
             RealFriendGame = RealFriendGameCheck.IsChecked == true,
             LocalSaves = LocalSavesCheck.IsChecked == true,
             ManualDlc = ManualDlcBox.Text,
+            WorkshopItems = WorkshopItemsBox.Text,
+            WorkshopFolder = workshopFolder,
             LegacyClientVersion = LegacyClientBox.Text,
             // The "Advanced ini" box is the raw escape hatch: merged verbatim into
             // the generated config (any section, overrides generated values).
@@ -812,6 +822,101 @@ public partial class MainWindow : Window
         if (scan is not null) start.Arguments = $"--game \"{scan.GameDirectory}\"";
         try { Process.Start(start); Application.Current.Shutdown(); }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { }
+    }
+
+    private void SteamCmdUserBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
+        SteamCmdUserPlaceholder.Visibility = string.IsNullOrWhiteSpace(SteamCmdUserBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+
+    private static string SteamCmdDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UCOnline2", "SteamCMD");
+
+    // Downloads the listed Workshop items with SteamCMD (the user's own login, typed
+    // into SteamCMD's window) and copies each into the game's Workshop folder.
+    private async void WorkshopDownload_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (scan is null) throw new InvalidOperationException("Choose a game folder first.");
+            if (!uint.TryParse(OriginalAppIdBox.Text.Trim(), out uint appId) || appId == 0)
+                throw new InvalidOperationException("Enter the game's real Steam AppId first.");
+            IReadOnlyList<(ulong Id, string Name)> items = WorkshopItems.Parse(WorkshopItemsBox.Text);
+            if (items.Count == 0) throw new InvalidOperationException("List at least one Workshop item id or link.");
+            string account = SteamCmdUserBox.Text.Trim();
+            if (!WorkshopItems.IsValidAccountName(account))
+                throw new InvalidOperationException("Enter your Steam account name (letters, digits and underscores; not your password).");
+
+            string dir = SteamCmdDirectory;
+            string exe = WorkshopItems.SteamCmdExe(dir);
+            WorkshopDownloadButton.IsEnabled = false;
+            if (!File.Exists(exe))
+            {
+                if (!NativeDialog.Confirm(this, "Download SteamCMD?",
+                        $"SteamCMD is Valve's command-line Steam client. Download it from Valve " +
+                        $"({WorkshopItems.SteamCmdZipUrl}, about 1 MB) into:\n{dir}\n\n" +
+                        "On its first run it updates itself (about 40 MB)."))
+                    return;
+                SetBusy(true, "Downloading SteamCMD from Valve...");
+                string zip = Path.Combine(Path.GetTempPath(), $"uco2-steamcmd-{Guid.NewGuid():N}.zip");
+                using (var http = new System.Net.Http.HttpClient())
+                await using (FileStream file = File.Create(zip))
+                    await (await http.GetStreamAsync(WorkshopItems.SteamCmdZipUrl)).CopyToAsync(file);
+                WorkshopItems.ExtractSteamCmd(zip, dir);
+                File.Delete(zip);
+                Log($"SteamCMD installed in {dir}");
+            }
+
+            SetBusy(true, "Waiting for SteamCMD -- log in in its window...");
+            Log($"Running SteamCMD for {items.Count} Workshop item(s) as {account}");
+            var start = new ProcessStartInfo(exe, WorkshopItems.SteamCmdArguments(account, appId, items.Select(i => i.Id)))
+            {
+                UseShellExecute = true,          // its own console window, for the password prompt
+                WorkingDirectory = dir
+            };
+            using (Process? process = Process.Start(start))
+                if (process is not null) await process.WaitForExitAsync();
+            // On its first run SteamCMD updates, relaunches itself and exits; wait
+            // for the relaunched copy too before looking for the files.
+            while (Process.GetProcessesByName("steamcmd").Any(IsOurSteamCmd))
+                await Task.Delay(1000);
+
+            int copied = 0;
+            foreach ((ulong id, _) in items)
+            {
+                string from = WorkshopItems.DownloadedFolder(dir, appId, id);
+                if (!Directory.Exists(from))
+                {
+                    Log($"Workshop {id}: not downloaded. {WorkshopItems.ExplainFailure(dir, appId, id)}");
+                    continue;
+                }
+                string to = WorkshopItems.LocalFolder(scan.ConfigDirectory, workshopFolder, id);
+                int files = await Task.Run(() => WorkshopItems.CopyItem(from, to));
+                Log($"Workshop {id}: {files} file(s) copied to {to}");
+                copied++;
+            }
+            string summary = $"Workshop: {copied} of {items.Count} item(s) ready. Patch to write them into union-crax.ini.";
+            Log(summary);
+            SetBusy(false);
+            StatusText.Text = summary;
+            if (copied < items.Count)
+                NativeDialog.Warn(this, "Some Workshop items did not download",
+                    $"{items.Count - copied} of {items.Count} item(s) were not downloaded. The activity log says why for each.");
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false);
+            ShowError("Workshop download failed", ex);
+        }
+        finally
+        {
+            WorkshopDownloadButton.IsEnabled = true;
+        }
+    }
+
+    private static bool IsOurSteamCmd(Process p)
+    {
+        try { return string.Equals(Path.GetDirectoryName(p.MainModule?.FileName), SteamCmdDirectory, StringComparison.OrdinalIgnoreCase); }
+        catch { return false; }
+        finally { p.Dispose(); }
     }
 
     private void SetBusy(bool isBusy, string? status = null)

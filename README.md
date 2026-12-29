@@ -9,7 +9,7 @@ Custom modified Steam API .dll for Steam games to spoof your game as Spacewar. D
 **Contents**
 
 - [Quick start](#quick-start) · [Manual install](#manual-install)
-- [Configuration](#configuration) — [settings reference](#settings-reference), [DLC](#dlc), [ticket emulation](#ticket-emulation), [old-SDK games](#old-sdk-games-client), [SDR](#steam-datagram-relay-sdr), [overlay](#overlay), [SteamStub](#steamstub)
+- [Configuration](#configuration) — [settings reference](#settings-reference), [DLC](#dlc), [Steam Workshop](#steam-workshop), [ticket emulation](#ticket-emulation), [old-SDK games](#old-sdk-games-client), [SDR](#steam-datagram-relay-sdr), [overlay](#overlay), [SteamStub](#steamstub)
 - [Plugins](#plugins) — [loader](#plugin-loader), [ABI](#plugin-abi-v1), [coherence shortcut](#coherence-games-the-easy-route)
 - [Troubleshooting](#troubleshooting) — [won't launch](#the-game-wont-launch-or-acts-like-steam-isnt-running), [multiplayer won't connect](#multiplayer-wont-connect), [what this cannot fix](#what-this-cannot-fix)
 - [Building](#building) · [Forking](#forking--modifications) · [Known issues](#known-issues)
@@ -233,6 +233,44 @@ To check what was picked up, look in `%TEMP%/uc_online2.log` for:
 > DLC hooks are skipped when [`Client`](#old-sdk-games-client) is set — an old-SDK
 > game uses an older `ISteamApps` whose vtable doesn't match the one we hook, and
 > forcing it there crashes the game.
+
+### Steam Workshop
+
+Steam keeps Workshop subscriptions per *running* app, which under UCO2 is the spoofed
+AppId (480). So a game asks for its subscribed items and gets Spacewar's: none. Its
+Workshop screen comes up empty, or its subscribed-items query fails outright.
+
+Like DLC, the fix is to list the items. UCO2 tells the game they're subscribed and
+installed, and serves each from a folder beside `union-crax.ini`:
+
+```ini
+[Workshop]
+3861680154=Cartoon cursor   ; <published file id>=<optional name>
+3860381491=
+Folder=uco_workshop         ; optional: relative to the ini, or an absolute path
+```
+
+Each item's files go in `<Folder>\<id>\`, laid out exactly as Steam's own
+`steamapps\workshop\content\<appid>\<id>\`. UCO2 answers `GetNumSubscribedItems`,
+`GetSubscribedItems`, `GetItemState`, `GetItemInstallInfo`, `GetItemDownloadInfo` and
+`DownloadItem` for the listed ids. Everything else (browsing, titles, previews, votes)
+still goes to real Steam.
+
+**Getting the files.** The patcher's *Steam Workshop* panel takes the item ids (or
+Workshop links), and **Download with SteamCMD** fetches them with Valve's SteamCMD and
+copies them into place. SteamCMD opens in its own window, where you type your password
+and Steam Guard code; the patcher only takes your account name. Workshop files for a paid
+game sit in an encrypted depot, so they **only download for an account that owns the
+game**. Being subscribed is not enough, and SteamCMD's log says
+`Missing decryption key` when that's the problem.
+
+To check what was picked up, look in `%TEMP%/uc_online2.log` for:
+
+```
+[UCOnline2] Workshop: 2 listed item(s), folder C:\Games\Example\uco_workshop
+[UCOnline2] Workshop: 6/6 ISteamUGC hooks on STEAMUGC_INTERFACE_VERSION021 (2 listed item(s), ...)
+[UCOnline2] Workshop: game asked for its items (GetNumSubscribedItems) -- reporting 2 listed item(s) ...
+```
 
 ### Ticket emulation
 

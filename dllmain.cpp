@@ -629,6 +629,12 @@ BOOL WINAPI DllMain(HMODULE hModule, DWORD dwReason, LPVOID lpReserved)
 			UcoDlcStore::UnlockAll() ? 1 : 0, UcoDlcStore::Count(),
 			UcoDlcStore::Count() == 1 ? "y" : "ies");
 
+		// [Workshop]: listed Workshop items served from a local folder.
+		UcoWorkshop::Load(s_PluginLoader.GetIniPath());
+		if (UcoWorkshop::Active())
+			UCOLOG("[UCOnline2] Workshop: %u listed item(s), folder %s",
+				UcoWorkshop::Count(), UcoWorkshop::RootFolder().c_str());
+
 		const bool passthroughTicket = s_PluginLoader.GetPassthroughTicketEnabled();
 		const bool emulateTicket = s_PluginLoader.GetEmulateTicketEnabled();
 		g_bEmulateAuthTicket = emulateTicket && !passthroughTicket;
@@ -2380,6 +2386,172 @@ void UcoInstallRemoteStorageHooks(void* pIface, const char* ver)
 
 }
 
+// ------------------------------------------------------------
+// [Workshop] -- listed Workshop items, served from a local folder (workshop_store.h).
+//
+// Steam answers ISteamUGC for the RUNNING app, i.e. Spacewar, so a game sees none
+// of its own subscriptions. These hooks answer the calls a game uses to find and
+// load its items; queries, titles, previews and votes still reach real Steam.
+//
+// Vtable slots are patched per interface object, not inline-hooked: STEAMUGC 021
+// added a bool to GetNumSubscribedItems/GetSubscribedItems, and on x86 the callee
+// pops its arguments, so each version must get a detour with its own signature.
+// A shared method body would hand one detour to every version. Patching the slot
+// also keeps clear of steamclient's shared forwarder bodies.
+// ------------------------------------------------------------
+typedef uint32 (UCO_THISCALL *PfnUgcGetItemState)(void* UCO_EDX, PublishedFileId_t);
+typedef bool   (UCO_THISCALL *PfnUgcGetItemInstallInfo)(void* UCO_EDX, PublishedFileId_t, uint64*, char*, uint32, uint32*);
+typedef bool   (UCO_THISCALL *PfnUgcGetItemDownloadInfo)(void* UCO_EDX, PublishedFileId_t, uint64*, uint64*);
+typedef bool   (UCO_THISCALL *PfnUgcDownloadItem)(void* UCO_EDX, PublishedFileId_t, bool);
+
+// The real methods, per vtable (each UGC version is its own adapter class).
+struct UcoUgcOriginals { void** vt; void* state; void* install; void* dlInfo; void* dlItem; };
+static UcoUgcOriginals s_UgcOrig[16];
+static volatile LONG   s_UgcOrigCount = 0;
+
+static const UcoUgcOriginals* UcoUgcOrig(void* self)
+{
+    void** vt = self ? *reinterpret_cast<void***>(self) : nullptr;
+    const LONG n = InterlockedCompareExchange(&s_UgcOrigCount, 0, 0);
+    for (LONG i = 0; i < n; ++i)
+        if (s_UgcOrig[i].vt == vt) return &s_UgcOrig[i];
+    return nullptr;
+}
+
+static void UcoWorkshopLogOnce(const char* what)
+{
+    static volatile LONG s_logged = 0;
+    if (InterlockedExchange(&s_logged, 1) == 0)
+        UCOLOG("[UCOnline2] Workshop: game asked for its items (%s) -- reporting %u listed item(s) from %s",
+            what, UcoWorkshop::Count(), UcoWorkshop::RootFolder().c_str());
+}
+
+// Subscriptions: the listed items only. Steam's own list is Spacewar's.
+static uint32 UCO_THISCALL Hooked_UGC_GetNumSubscribedItems(void* UCO_EDX)
+{ UcoWorkshopLogOnce("GetNumSubscribedItems"); return UcoWorkshop::Count(); }
+static uint32 UCO_THISCALL Hooked_UGC_GetNumSubscribedItems021(void* UCO_EDX, bool)
+{ UcoWorkshopLogOnce("GetNumSubscribedItems"); return UcoWorkshop::Count(); }
+static uint32 UCO_THISCALL Hooked_UGC_GetSubscribedItems(void* UCO_EDX, PublishedFileId_t* p, uint32 cMax)
+{ UcoWorkshopLogOnce("GetSubscribedItems"); return UcoWorkshop::List(p, cMax); }
+static uint32 UCO_THISCALL Hooked_UGC_GetSubscribedItems021(void* UCO_EDX, PublishedFileId_t* p, uint32 cMax, bool)
+{ UcoWorkshopLogOnce("GetSubscribedItems"); return UcoWorkshop::List(p, cMax); }
+
+static uint32 UCO_THISCALL Hooked_UGC_GetItemState(void* self UCO_EDX, PublishedFileId_t id)
+{
+    if (UcoWorkshop::Has(id)) return UcoWorkshop::State(id);
+    const UcoUgcOriginals* o = UcoUgcOrig(self);
+    return (o && o->state) ? ((PfnUgcGetItemState)o->state)(self UCO_EDX_ARG, id) : 0;
+}
+
+static bool UCO_THISCALL Hooked_UGC_GetItemInstallInfo(void* self UCO_EDX, PublishedFileId_t id,
+    uint64* pSize, char* pFolder, uint32 cchFolder, uint32* pTimestamp)
+{
+    if (UcoWorkshop::Has(id))
+    {
+        const bool ok = UcoWorkshop::InstallInfo(id, pSize, pFolder, cchFolder, pTimestamp);
+        if (!ok)
+            UCOLOG("[UCOnline2] Workshop: item %llu is listed but %s is missing",
+                (unsigned long long)id, UcoWorkshop::FolderOf(id).c_str());
+        return ok;
+    }
+    const UcoUgcOriginals* o = UcoUgcOrig(self);
+    return (o && o->install)
+        ? ((PfnUgcGetItemInstallInfo)o->install)(self UCO_EDX_ARG, id, pSize, pFolder, cchFolder, pTimestamp)
+        : false;
+}
+
+static bool UCO_THISCALL Hooked_UGC_GetItemDownloadInfo(void* self UCO_EDX, PublishedFileId_t id,
+    uint64* pDone, uint64* pTotal)
+{
+    if (UcoWorkshop::Has(id)) return UcoWorkshop::DownloadInfo(id, pDone, pTotal);
+    const UcoUgcOriginals* o = UcoUgcOrig(self);
+    return (o && o->dlInfo) ? ((PfnUgcGetItemDownloadInfo)o->dlInfo)(self UCO_EDX_ARG, id, pDone, pTotal) : false;
+}
+
+// A listed item is already on disk (or never will be): answer at once and post
+// the DownloadItemResult_t a game waits for after calling DownloadItem.
+static bool UCO_THISCALL Hooked_UGC_DownloadItem(void* self UCO_EDX, PublishedFileId_t id, bool bHigh)
+{
+    if (UcoWorkshop::Has(id))
+    {
+        DownloadItemResult_t r = {};
+        r.m_unAppID          = g_OriginalAppId ? g_OriginalAppId : g_ForcedAppId;
+        r.m_nPublishedFileId = id;
+        r.m_eResult          = UcoWorkshop::Installed(id) ? k_EResultOK : k_EResultFileNotFound;
+        if (r.m_eResult != k_EResultOK)
+            UCOLOG("[UCOnline2] Workshop: DownloadItem(%llu) -- not on disk at %s",
+                (unsigned long long)id, UcoWorkshop::FolderOf(id).c_str());
+        if (GetDispatcher())
+            GetDispatcher()->PostCallback(DownloadItemResult_t::k_iCallback, &r, sizeof(r),
+                g_ClientUser, false, 10);
+        return true;
+    }
+    const UcoUgcOriginals* o = UcoUgcOrig(self);
+    return (o && o->dlItem) ? ((PfnUgcDownloadItem)o->dlItem)(self UCO_EDX_ARG, id, bHigh) : false;
+}
+
+// Slots from tools/steam_catalog (checked against steamclient64's adapters). 002/003
+// have no GetItemState and are left alone; 017's catalog header is one method short,
+// but the missing one is the LAST slot, so the Workshop slots are unaffected.
+static bool UcoUgcSlotsFor(const char* ver, int& numSub, bool& v021)
+{
+    const char* kPrefix = "STEAMUGC_INTERFACE_VERSION";
+    if (!ver || _strnicmp(ver, kPrefix, 26) != 0) return false;
+    static const int kNumSub[22] = { -1, -1, -1, -1, 27, 40, 44, 50, 55, 56, 57,
+                                     58, 59, 61, 62, 65, 67, 70, 70, 71, 74, 74 };
+    const int n = atoi(ver + 26);
+    if (n < 4 || n > 21) return false;
+    numSub = kNumSub[n];
+    v021 = (n >= 21);
+    return true;
+}
+
+void UcoInstallUgcHooks(void* pIface, const char* ver)
+{
+    if (!pIface || !ver || !UcoWorkshop::Active()) return;
+    int numSub = -1; bool v021 = false;
+    if (!UcoUgcSlotsFor(ver, numSub, v021))
+    {
+        if (_strnicmp(ver, "STEAMUGC_INTERFACE_VERSION", 26) == 0)
+            UCOLOG("[UCOnline2] Workshop: %s layout unknown -- not hooked", ver);
+        return;
+    }
+
+    void** vt = *reinterpret_cast<void***>(pIface);
+    static std::mutex s_lock;
+    std::lock_guard<std::mutex> g(s_lock);
+    if (UcoUgcOrig(pIface)) return;                                  // this vtable is done
+    const LONG idx = InterlockedCompareExchange(&s_UgcOrigCount, 0, 0);
+    if (idx >= (LONG)(sizeof(s_UgcOrig) / sizeof(s_UgcOrig[0]))) return;
+
+    // GetNumSubscribedItems, GetSubscribedItems, GetItemState, GetItemInstallInfo,
+    // GetItemDownloadInfo, DownloadItem sit in consecutive slots in every version.
+    UcoUgcOriginals o = {}; o.vt = vt;
+    struct Slot { int index; void* detour; void** original; const char* name; };
+    const Slot slots[] = {
+        { numSub,     v021 ? (void*)&Hooked_UGC_GetNumSubscribedItems021 : (void*)&Hooked_UGC_GetNumSubscribedItems, nullptr, "GetNumSubscribedItems" },
+        { numSub + 1, v021 ? (void*)&Hooked_UGC_GetSubscribedItems021    : (void*)&Hooked_UGC_GetSubscribedItems,    nullptr, "GetSubscribedItems" },
+        { numSub + 2, (void*)&Hooked_UGC_GetItemState,        &o.state,   "GetItemState" },
+        { numSub + 3, (void*)&Hooked_UGC_GetItemInstallInfo,  &o.install, "GetItemInstallInfo" },
+        { numSub + 4, (void*)&Hooked_UGC_GetItemDownloadInfo, &o.dlInfo,  "GetItemDownloadInfo" },
+        { numSub + 5, (void*)&Hooked_UGC_DownloadItem,        &o.dlItem,  "DownloadItem" },
+    };
+    // Record the originals BEFORE any slot points at a detour that looks them up.
+    for (const Slot& s : slots)
+        if (s.original) *s.original = vt[s.index];
+    s_UgcOrig[idx] = o;
+    InterlockedExchange(&s_UgcOrigCount, idx + 1);
+
+    int ok = 0;
+    for (const Slot& s : slots)
+    {
+        if (UcoPatchVtableSlot(vt, s.index, s.detour, nullptr)) ++ok;
+        else UCOLOG("[UCOnline2] Workshop: failed to patch %s (vtable[%d]) on %s", s.name, s.index, ver);
+    }
+    UCOLOG("[UCOnline2] Workshop: %d/6 ISteamUGC hooks on %s (%u listed item(s), folder %s)",
+        ok, ver, UcoWorkshop::Count(), UcoWorkshop::RootFolder().c_str());
+}
+
 void InstallSteamSpoofHooks()
 {
     if (!g_bClientReady)
@@ -2482,6 +2654,10 @@ void InstallSteamSpoofHooks()
     if (UcoCloudEmu::Enabled() && g_ClientCtx.SteamRemoteStorage())
         UcoInstallRemoteStorageHooks(g_ClientCtx.SteamRemoteStorage(),
             STEAMREMOTESTORAGE_INTERFACE_VERSION);
+
+    // [Workshop] on the ISteamUGC we hold: flat-API games reach it through ours.
+    if (UcoWorkshop::Active() && g_ClientCtx.SteamUGC())
+        UcoInstallUgcHooks(g_ClientCtx.SteamUGC(), STEAMUGC_INTERFACE_VERSION);
 }
 
 static void SteamStub_Init()

@@ -41,6 +41,18 @@ public static partial class ConfigBuilder
         foreach (KeyValuePair<uint, string> entry in dlc.OrderBy(pair => pair.Key))
             output.AppendLine($"{entry.Key}={SingleLine(entry.Value)}");
 
+        // Workshop items UCO2 serves from a local folder (only when any are listed).
+        IReadOnlyList<(ulong Id, string Name)> workshop = WorkshopItems.Parse(options.WorkshopItems);
+        if (workshop.Count > 0)
+        {
+            output.AppendLine();
+            output.AppendLine("[Workshop]");
+            if (!string.IsNullOrWhiteSpace(options.WorkshopFolder))
+                output.AppendLine($"Folder={SingleLine(options.WorkshopFolder.Trim())}");
+            foreach ((ulong id, string name) in workshop)
+                output.AppendLine($"{id}={SingleLine(name)}");
+        }
+
         // Early-load proxy (version.dll) config.
         //   LoadDLLsEarly: when any plugin is deployed, preload steam_api64
         //     before the game runs so the plugin's hooks land before the game

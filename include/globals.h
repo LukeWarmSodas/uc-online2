@@ -14,6 +14,7 @@
 #include <ctime>
 
 #include "include/dlc_store.h"
+#include "include/workshop_store.h"
 
 #define STEAM_API_EXPORTS
 #include "include/sdk/steam_api.h"
@@ -356,6 +357,7 @@ extern CSteamAPIContext g_ClientCtx;
 void UcoInstallUserAuthHooks(void* pIface, const char* ver);
 void UcoInstallRemoteStorageHooks(void* pIface, const char* ver);
 void UcoInstallFriendsHooks(void* pIface, const char* ver);
+void UcoInstallUgcHooks(void* pIface, const char* ver);
 
 class CSteamAppsStub : public ISteamApps
 {

@@ -281,6 +281,30 @@
                                         </StackPanel>
                                     </Border>
 
+                                    <!-- Steam Workshop -->
+                                    <Border Background="{StaticResource PanelAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Padding="13,12" Margin="0,0,0,10">
+                                        <StackPanel>
+                                            <TextBlock Text="STEAM WORKSHOP" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="Bold" Margin="0,0,0,8" />
+                                            <TextBlock Text="Items listed here show up in the game as subscribed and installed. Their files go in uco_workshop\&lt;id&gt; next to union-crax.ini. One per line: id=name (name optional) or a Workshop link."
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                            <TextBox x:Name="WorkshopItemsBox" Height="74" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                                                     ToolTip="One per line, e.g. 3861680154=Cartoon cursor, or paste a steamcommunity.com/sharedfiles/filedetails/?id=… link. Written to [Workshop]." />
+                                            <Grid Margin="0,8,0,0">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <Grid>
+                                                    <TextBox x:Name="SteamCmdUserBox" Height="30" VerticalContentAlignment="Center" TextChanged="SteamCmdUserBox_TextChanged"
+                                                             ToolTip="Your Steam account name (not your password). SteamCMD asks for the password and Steam Guard code in its own window." />
+                                                    <TextBlock x:Name="SteamCmdUserPlaceholder" Text="Steam account name" Foreground="{StaticResource FaintBrush}"
+                                                               Margin="9,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
+                                                </Grid>
+                                                <Button x:Name="WorkshopDownloadButton" Grid.Column="1" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
+                                                        Content="Download with SteamCMD" Click="WorkshopDownload_Click" />
+                                            </Grid>
+                                            <TextBlock Text="Opens SteamCMD in its own window: type your password and Steam Guard code there. Workshop files for a paid game only download for an account that owns it."
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0" />
+                                        </StackPanel>
+                                    </Border>
+
                                     <!-- General & runtime -->
                                     <Border Background="{StaticResource PanelAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Padding="13,12">
                                         <StackPanel>

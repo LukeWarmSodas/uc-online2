@@ -560,7 +560,9 @@ S_API ISteamUGC* S_CALLTYPE SteamAPI_ISteamClient_GetISteamUGC(intptr_t instance
 	}
 	if (g_bClientReady == false)
 		__debugbreak();
-	return (ISteamUGC*)UCO_FlatIfaceGuard(g_ClientCtx.SteamClient()->GetISteamUGC(hSteamUser, hSteamPipe, pchVersion), "GetISteamUGC", pchVersion);
+	ISteamUGC* pUgc = g_ClientCtx.SteamClient()->GetISteamUGC(hSteamUser, hSteamPipe, pchVersion);
+	UcoInstallUgcHooks(pUgc, pchVersion);   // [Workshop]
+	return (ISteamUGC*)UCO_FlatIfaceGuard(pUgc, "GetISteamUGC", pchVersion);
 }
 S_API ISteamMusic* S_CALLTYPE SteamAPI_ISteamClient_GetISteamMusic(intptr_t instancePtr, HSteamUser hSteamuser, HSteamPipe hSteamPipe, const char * pchVersion)
 {

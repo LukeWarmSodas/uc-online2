@@ -178,6 +178,12 @@ public sealed class PatchOptions
     // Manual [DLC] entries, one "appId=name" per line (name optional). Merged over
     // the DLC the scanner discovers in the game folder; a manual entry wins.
     public string ManualDlc { get; set; } = "";
+    // [Workshop] items, one "id=name" per line (name optional; Workshop links
+    // accepted). UCO2 reports them as subscribed and serves each from
+    // <ini folder>\<WorkshopFolder>\<id>\.
+    public string WorkshopItems { get; set; } = "";
+    // [Workshop] Folder -- blank means the default, "uco_workshop".
+    public string WorkshopFolder { get; set; } = "";
     public Dictionary<string, string> AdditionalSettings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     // Raw ini appended/merged verbatim: the escape hatch for any flag without a
     // dedicated control. Lines under a [Section] header target that section (a key
