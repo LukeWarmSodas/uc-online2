@@ -836,17 +836,9 @@ void CCallbackDispatcher::ExecuteCallResult(HSteamPipe hPipe, SteamAPICall_t hCa
 
 	if (bResult && !bFailed)
 	{
-		size_t countBefore = m_CallbackMap.size();
-
+		// A call result is delivered exactly once. Callback registrations made during
+		// Run() must survive so the subsequent LobbyEnter event can reach the game.
 		pCb->Run(pBuffer, bFailed, hCall);
-
-		if (countBefore != m_CallbackMap.size())
-		{
-			UCOColor(FOREGROUND_BLUE | FOREGROUND_INTENSITY, "[UCOnline2] Callback map changed during CallResult execution\r\n");
-
-			m_CallbackMap.erase(LobbyEnter_t::k_iCallback);
-			pCb->Run(pBuffer);
-		}
 
 		m_BufferMap.insert(std::make_pair(hCall, pBuffer));
 	}
@@ -948,8 +940,8 @@ bool CCallbackDispatcher::FreeManualSynthetic()
 
 // Deliver one callback while holding m_MapLock. Most callback types retain the
 // historical first-registration behavior. Some games register a new scoped
-// networking handler when a host or join operation begins while older managed
-// wrappers remain registered. The newest 1221 handler owns the active operation.
+// networking or lobby handler when a host or join operation begins while older managed
+// wrappers remain registered. The newest handler owns the active operation.
 bool CCallbackDispatcher::DispatchToTarget(int iCallback, void* pvData, uint32 cubData,
                                            HSteamUser user, bool bServer)
 {
@@ -960,6 +952,7 @@ bool CCallbackDispatcher::DispatchToTarget(int iCallback, void* pvData, uint32 c
 	// request is the newest one; delivering only to the stale first registration
 	// leaves the caller waiting even though Steam returned a successful result.
 	const bool preferNewest =
+		iCallback == LobbyEnter_t::k_iCallback ||
 		iCallback == SteamNetConnectionStatusChangedCallback_t::k_iCallback ||
 		iCallback == GetAuthSessionTicketResponse_t::k_iCallback ||
 		iCallback == GetTicketForWebApiResponse_t::k_iCallback;
