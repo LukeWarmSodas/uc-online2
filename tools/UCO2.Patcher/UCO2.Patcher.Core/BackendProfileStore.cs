@@ -55,7 +55,20 @@ public sealed class BackendProfileStore
         }
         if (options.InstallEos && HasAny(options.EosProductId, options.EosSandboxId, options.EosDeploymentId, options.EosClientId, options.EosClientSecret, options.DisplayName))
         {
-            profiles.Eos = new EosBackendProfile
+            // Patching with the built-in Epic app sends no ids: keep the saved own-app
+            // ids rather than blanking them, so switching back later still fills them in.
+            EosBackendProfile? previous = profiles.Eos;
+            bool noIds = !HasAny(options.EosProductId, options.EosSandboxId, options.EosDeploymentId, options.EosClientId, options.EosClientSecret);
+            profiles.Eos = noIds && previous is not null ? new EosBackendProfile
+            {
+                UpdatedAt = now,
+                ProductId = previous.ProductId,
+                SandboxId = previous.SandboxId,
+                DeploymentId = previous.DeploymentId,
+                ClientId = previous.ClientId,
+                ClientSecret = previous.ClientSecret,
+                DisplayName = options.DisplayName
+            } : new EosBackendProfile
             {
                 UpdatedAt = now,
                 ProductId = options.EosProductId,

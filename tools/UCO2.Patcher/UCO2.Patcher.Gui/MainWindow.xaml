@@ -176,17 +176,25 @@
                                             <ToggleButton x:Name="EosKeepGameAppCheck" Style="{StaticResource OptionToggle}" Margin="0,0,0,10"
                                                           Content="Use the game's own Epic app &#x2014; Device ID login, no redirect (no credentials needed)"
                                                           Click="BackendCheck_Toggled" />
-                                            <TextBlock Text="Leave the fields below blank to use the built-in default Epic app. Fill all five only to redirect to your own app instead."
+                                            <ToggleButton x:Name="EosBuiltInCheck" Style="{StaticResource OptionToggle}" Margin="0,0,0,10" IsChecked="True"
+                                                          Content="Use UCO2's built-in Epic app (recommended, nothing to set up)"
+                                                          Click="EosBuiltIn_Click" />
+                                            <StackPanel x:Name="EosOwnAppPanel" Visibility="Collapsed">
+                                            <TextBlock Text="Your own Epic app: fill in all five ids from the Epic Developer Portal."
                                                        Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10" />
                                             <Grid>
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="160" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                                                <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
                                                 <TextBlock Text="ProductId" VerticalAlignment="Center" Margin="0,4" /><TextBox x:Name="EosProductBox" Grid.Column="1" Margin="0,3" TextChanged="BackendField_Changed" />
                                                 <TextBlock Grid.Row="1" Text="SandboxId" VerticalAlignment="Center" Margin="0,4" /><TextBox x:Name="EosSandboxBox" Grid.Row="1" Grid.Column="1" Margin="0,3" TextChanged="BackendField_Changed" />
                                                 <TextBlock Grid.Row="2" Text="DeploymentId" VerticalAlignment="Center" Margin="0,4" /><TextBox x:Name="EosDeploymentBox" Grid.Row="2" Grid.Column="1" Margin="0,3" TextChanged="BackendField_Changed" />
                                                 <TextBlock Grid.Row="3" Text="ClientId" VerticalAlignment="Center" Margin="0,4" /><TextBox x:Name="EosClientBox" Grid.Row="3" Grid.Column="1" Margin="0,3" TextChanged="BackendField_Changed" />
                                                 <TextBlock Grid.Row="4" Text="ClientSecret" VerticalAlignment="Center" Margin="0,4" /><PasswordBox x:Name="EosSecretBox" Grid.Row="4" Grid.Column="1" Margin="0,3" PasswordChanged="EosSecret_Changed" />
-                                                <TextBlock Grid.Row="5" Text="Display name" VerticalAlignment="Center" Margin="0,4" /><TextBox x:Name="DisplayNameBox" Grid.Row="5" Grid.Column="1" Margin="0,3" Text="Player" />
+                                            </Grid>
+                                            </StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="160" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                <TextBlock Text="Display name" VerticalAlignment="Center" Margin="0,4" /><TextBox x:Name="DisplayNameBox" Grid.Column="1" Margin="0,3" Text="Player" />
                                             </Grid>
                                             <ToggleButton x:Name="EosNoPresenceCheck" Style="{StaticResource OptionToggle}" Margin="0,10,0,0"
                                                           Content="Steam+EOS: non-presence lobbies (turn on if co-op lobbies are rejected)"

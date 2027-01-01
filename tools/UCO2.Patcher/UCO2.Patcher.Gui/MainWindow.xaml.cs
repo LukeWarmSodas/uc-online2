@@ -234,6 +234,8 @@ public partial class MainWindow : Window
         EosClientBox.Text = ini.Get("EOS", "ClientId");
         EosSecretBox.Password = ini.Get("EOS", "ClientSecret");
         DisplayNameBox.Text = ini.Get("EOS", "DisplayName", "Player");
+        // A game already patched with its own Epic app keeps it; no prompt for that.
+        SetEosBuiltIn(!HasOwnEosApp());
         EosKeepGameAppCheck.IsChecked = ini.GetBool("EOS", "KeepGameApp");
         EosNoPresenceCheck.IsChecked = ini.GetBool("EOS", "NoPresence");
         EosAnonAuthCheck.IsChecked = ini.GetBool("EOS", "AnonAuth");
@@ -315,11 +317,11 @@ public partial class MainWindow : Window
             PhotonRealtimeAppId = PhotonRealtimeBox.Text,
             PhotonFusionAppId = PhotonFusionBox.Text,
             PhotonVoiceAppId = PhotonVoiceBox.Text,
-            EosProductId = EosProductBox.Text,
-            EosSandboxId = EosSandboxBox.Text,
-            EosDeploymentId = EosDeploymentBox.Text,
-            EosClientId = EosClientBox.Text,
-            EosClientSecret = EosSecretBox.Password,
+            EosProductId = OwnEosValue(EosProductBox.Text),
+            EosSandboxId = OwnEosValue(EosSandboxBox.Text),
+            EosDeploymentId = OwnEosValue(EosDeploymentBox.Text),
+            EosClientId = OwnEosValue(EosClientBox.Text),
+            EosClientSecret = OwnEosValue(EosSecretBox.Password),
             DisplayName = DisplayNameBox.Text,
             EosKeepGameApp = EosKeepGameAppCheck.IsChecked == true,
             EosNoPresence = EosNoPresenceCheck.IsChecked == true,
@@ -386,6 +388,35 @@ public partial class MainWindow : Window
         RefreshNormalStatus();
     }
 
+    // The built-in Epic app (baked into EOS_custom at release) is the default. Using your
+    // own app is opt-in and confirmed, and its ids are only written while it is chosen.
+    private void EosBuiltIn_Click(object sender, RoutedEventArgs e)
+    {
+        if (EosBuiltInCheck.IsChecked != true
+            && !NativeDialog.Confirm(this, "Use your own Epic app?",
+                "UCO2 already includes an Epic app that works for every EOS game, with nothing to set up.\n\n"
+                + "Only use your own if you have a reason to: you need a Product, Sandbox, Deployment, Client ID and Client Secret "
+                + "from the Epic Developer Portal, and players must all use the same app to see each other.\n\nUse your own Epic app?"))
+        {
+            EosBuiltInCheck.IsChecked = true;
+        }
+        SetEosBuiltIn(EosBuiltInCheck.IsChecked == true);
+        BackendCheck_Toggled(sender, e);
+    }
+
+    private void SetEosBuiltIn(bool builtIn)
+    {
+        EosBuiltInCheck.IsChecked = builtIn;
+        EosOwnAppPanel.Visibility = builtIn ? Visibility.Collapsed : Visibility.Visible;
+        UpdateBackendPrompts();
+    }
+
+    private bool HasOwnEosApp() =>
+        new[] { EosProductBox.Text, EosSandboxBox.Text, EosDeploymentBox.Text, EosClientBox.Text, EosSecretBox.Password }
+            .Any(v => !string.IsNullOrWhiteSpace(v));
+
+    private string OwnEosValue(string value) => EosBuiltInCheck.IsChecked == true ? "" : value;
+
     private void BackendCheck_Toggled(object sender, RoutedEventArgs e)
     {
         if (!busy && scan is not null)
@@ -432,11 +463,11 @@ public partial class MainWindow : Window
             PhotonVoiceAppId = PhotonVoiceBox.Text,
             PhotonKeepGameApp = PhotonKeepGameAppCheck.IsChecked == true,
             InstallEos = EosCheck.IsChecked == true,
-            EosProductId = EosProductBox.Text,
-            EosSandboxId = EosSandboxBox.Text,
-            EosDeploymentId = EosDeploymentBox.Text,
-            EosClientId = EosClientBox.Text,
-            EosClientSecret = EosSecretBox.Password,
+            EosProductId = OwnEosValue(EosProductBox.Text),
+            EosSandboxId = OwnEosValue(EosSandboxBox.Text),
+            EosDeploymentId = OwnEosValue(EosDeploymentBox.Text),
+            EosClientId = OwnEosValue(EosClientBox.Text),
+            EosClientSecret = OwnEosValue(EosSecretBox.Password),
             EosKeepGameApp = EosKeepGameAppCheck.IsChecked == true,
             EosNoPresence = EosNoPresenceCheck.IsChecked == true,
             EosAnonAuth = EosAnonAuthCheck.IsChecked == true,
@@ -493,12 +524,13 @@ public partial class MainWindow : Window
             && (NeedsSavedValue(PhotonRealtimeBox.Text, profiles.Photon.RealtimeAppId)
                 || NeedsSavedValue(PhotonFusionBox.Text, profiles.Photon.FusionAppId)
                 || NeedsSavedValue(PhotonVoiceBox.Text, profiles.Photon.VoiceAppId));
+        bool ownEos = EosBuiltInCheck.IsChecked != true;
         bool offerEos = EosCheck.IsChecked == true && profiles.Eos is not null
-            && (NeedsSavedValue(EosProductBox.Text, profiles.Eos.ProductId)
-                || NeedsSavedValue(EosSandboxBox.Text, profiles.Eos.SandboxId)
-                || NeedsSavedValue(EosDeploymentBox.Text, profiles.Eos.DeploymentId)
-                || NeedsSavedValue(EosClientBox.Text, profiles.Eos.ClientId)
-                || NeedsSavedValue(EosSecretBox.Password, profiles.Eos.ClientSecret)
+            && ((ownEos && NeedsSavedValue(EosProductBox.Text, profiles.Eos.ProductId))
+                || (ownEos && NeedsSavedValue(EosSandboxBox.Text, profiles.Eos.SandboxId))
+                || (ownEos && NeedsSavedValue(EosDeploymentBox.Text, profiles.Eos.DeploymentId))
+                || (ownEos && NeedsSavedValue(EosClientBox.Text, profiles.Eos.ClientId))
+                || (ownEos && NeedsSavedValue(EosSecretBox.Password, profiles.Eos.ClientSecret))
                 || NeedsSavedValue(DisplayNameBox.Text, profiles.Eos.DisplayName));
         bool offerPlayFab = PlayFabCheck.IsChecked == true && profiles.PlayFab is not null
             && NeedsSavedValue(PlayFabTitleBox.Text, profiles.PlayFab.TitleId);
@@ -522,12 +554,15 @@ public partial class MainWindow : Window
         }
         if (offerEos)
         {
-            FillBlank(EosProductBox, profiles.Eos!.ProductId);
-            FillBlank(EosSandboxBox, profiles.Eos.SandboxId);
-            FillBlank(EosDeploymentBox, profiles.Eos.DeploymentId);
-            FillBlank(EosClientBox, profiles.Eos.ClientId);
-            if (string.IsNullOrWhiteSpace(EosSecretBox.Password)) EosSecretBox.Password = profiles.Eos.ClientSecret;
-            FillBlank(DisplayNameBox, profiles.Eos.DisplayName);
+            if (ownEos)
+            {
+                FillBlank(EosProductBox, profiles.Eos!.ProductId);
+                FillBlank(EosSandboxBox, profiles.Eos.SandboxId);
+                FillBlank(EosDeploymentBox, profiles.Eos.DeploymentId);
+                FillBlank(EosClientBox, profiles.Eos.ClientId);
+                if (string.IsNullOrWhiteSpace(EosSecretBox.Password)) EosSecretBox.Password = profiles.Eos.ClientSecret;
+            }
+            FillBlank(DisplayNameBox, profiles.Eos!.DisplayName);
         }
         if (offerPlayFab) FillBlank(PlayFabTitleBox, profiles.PlayFab!.TitleId);
         UpdateBackendPrompts();
