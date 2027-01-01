@@ -53,6 +53,10 @@ typedef void (*UCO_LogFn)(const char* fmt, ...);
 // buffer in-place (e.g. force m_eResult = OK on auth callbacks).
 typedef void (*UCO_CallbackPatcherFn)(uint8_t* buf, uint32_t cbBuf);
 
+// Called after the patchers; return non-zero to keep the callback from the game
+// entirely (e.g. callbacks about a lobby the plugin made for itself).
+typedef int (*UCO_CallbackFilterFn)(const uint8_t* buf, uint32_t cbBuf);
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -90,7 +94,17 @@ typedef struct UCO_PluginContext
     // callback reaches the game. Multiple patchers may register
     // for the same iCallback; they run in registration order.
     void (*RegisterCallbackPatcher)(int iCallback, UCO_CallbackPatcherFn fn);
+
+    // ---- Appended fields: check StructSize before use ------------------------
+    // (Hosts before v1.20.31 end the struct above.)
+
+    // Register a filter for callbacks whose iCallback matches (see
+    // UCO_CallbackFilterFn). Runs on the game's callback thread.
+    void (*RegisterCallbackFilter)(int iCallback, UCO_CallbackFilterFn fn);
 } UCO_PluginContext;
+
+#define UCO_CTX_HAS(ctx, field) \
+    ((ctx)->StructSize >= (uint32_t)((const char*)&(ctx)->field - (const char*)(ctx)) + sizeof((ctx)->field))
 
 // Plugin exports (both optional):
 //

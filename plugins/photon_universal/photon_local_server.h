@@ -421,10 +421,11 @@ enum : uint8_t {
     PmGameList = 222, PmToken = 221, PmJoinMode = 215, PmRegion = 210, PmMasterClientId = 203,
     PmNickName = 202, PmCluster = 196, PmRoomOptionFlags = 191, PmIsInactive = 233,
 
-    EvGameList = 230, EvAppStats = 226, EvJoin = 255, EvLeave = 254, EvPropertiesChanged = 253,
+    EvGameList = 230, EvGameListUpdate = 229, EvAppStats = 226, EvJoin = 255, EvLeave = 254,
+    EvPropertiesChanged = 253,
 
-    GpMaxPlayers = 255, GpIsVisible = 254, GpIsOpen = 253, GpPlayerCount = 252,
-    GpMasterClientId = 248, GpMaxPlayersInt = 243,
+    GpMaxPlayers = 255, GpIsVisible = 254, GpIsOpen = 253, GpPlayerCount = 252, GpRemoved = 251,
+    GpPropsListedInLobby = 250, GpMasterClientId = 248, GpMaxPlayersInt = 243,
     ApPlayerName = 255, ApUserId = 253,
 };
 static const short kErrGameDoesNotExist = 32758, kErrNoRandomMatchFound = 32760, kErrGameFull = 32765,
@@ -444,20 +445,59 @@ static const char* RoleName(Role r) { return r == Role::NameServer ? "NameServer
 // A room lives on ONE server: the one whose player created it. Another player's server
 // relays that player's game connection to it -- see Server::StartRelay.
 // ---------------------------------------------------------------------------------------
+// A room as the directory shows it to other players.
+struct RoomAd {
+    std::string app;
+    std::string name;            // a room the game keeps out of room lists is listed by HiddenName()
+    bool visible = true, open = true;
+    int players = 0, max = 0;    // max 0 = no limit
+    Bytes lobbyProps;            // Hashtable of the properties the game lists in the lobby
+    uint64_t host = 0;
+};
+
+// "#" + 32 hex of SHA-256(app \n name): findable by whoever knows the name, not listable.
+static std::string HiddenName(const std::string& app, const std::string& name)
+{
+    std::string in = app + "\n" + name;
+    uint8_t h[32] = {};
+    BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)in.data(), (ULONG)in.size(), h, 32);
+    static const char* hex = "0123456789abcdef";
+    std::string out = "#";
+    for (int i = 0; i < 16; i++) { out += hex[h[i] >> 4]; out += hex[h[i] & 15]; }
+    return out;
+}
+static bool AdMatches(const RoomAd& ad, const std::string& app, const std::string& name)
+{
+    if (ad.app != app) return false;
+    return ad.name == name || (!ad.name.empty() && ad.name[0] == '#' && ad.name == HiddenName(app, name));
+}
+
 struct ITransport {
     virtual ~ITransport() {}
     virtual uint64_t Self() = 0;
     virtual void Send(uint64_t to, const std::vector<uint8_t>& frame, bool reliable) = 0;
     virtual bool Receive(uint64_t& from, std::vector<uint8_t>& frame) = 0;
-    // Who hosts room `room` of Photon app `app`? 0 = not known.
+    // From what the transport already knows (no waiting). 0 = not known.
     virtual uint64_t FindRoomHost(const std::string& app, const std::string& room) = 0;
-    // The rooms this server hosts, as (app, room name), for the transport to advertise.
-    virtual void RoomsChanged(const std::vector<std::pair<std::string, std::string>>& rooms) = 0;
+    // Other players' listable rooms of `app`, as last seen.
+    virtual void ListRooms(const std::string& app, std::vector<RoomAd>& out) = 0;
+    // Ask for a fresh directory; DirectoryVersion() moves on once it has arrived.
+    virtual void RefreshDirectory() = 0;
+    virtual uint32_t DirectoryVersion() = 0;
+    // The rooms this server hosts, for the transport to publish.
+    virtual void RoomsChanged(const std::vector<RoomAd>& rooms) = 0;
     virtual void Pump() {}
 };
 
 // Frames on the transport: [type u8][link u32 LE][payload]
-enum : uint8_t { FrOpen = 1, FrMsg = 2, FrClose = 3, FrPing = 4 };
+//   OPEN   guest -> host  a player's game connection to a room on the host
+//   MSG    both ways      a Photon message on that connection
+//   CLOSE  both ways      that connection is over
+//   PING   both ways      keepalive (link 0)
+//   STATE  host -> guest  snapshot of a room, kept so the room survives its host (link 0)
+//   ADOPT  guest -> host  re-attach a player to a room that moved to this host
+//   BYE    both ways      this server is shutting down (link 0)
+enum : uint8_t { FrOpen = 1, FrMsg = 2, FrClose = 3, FrPing = 4, FrState = 5, FrAdopt = 6, FrBye = 7 };
 
 struct SentReliable { uint8_t channel; int seq; Bytes cmd; ULONGLONG lastSent; int tries; };
 struct Fragment { int total = 0, count = 0, received = 0; Bytes data; std::set<int> got; };
@@ -493,9 +533,18 @@ struct Peer {
     // Guest side: this game connection is forwarded to the room's host.
     uint64_t relayHost = 0;
     uint32_t relayLink = 0;
+    // Master role: in a lobby, and the room list it was last sent.
+    bool inLobby = false;
+    std::map<std::string, Bytes> listSent;
 };
 
-struct Actor { int nr; Peer* peer; P18::Table props; std::string userId; };
+// peer is null for a player who is still re-attaching after the room changed hosts.
+struct Actor {
+    int nr = 0; Peer* peer = nullptr; P18::Table props; std::string userId;
+    uint64_t owner = 0;          // whose server the player's game is on
+    uint32_t link = 0;           // that server's connection id, for a remote player
+    ULONGLONG adoptBy = 0;       // placeholder deadline
+};
 
 struct CachedEvent { int sender; uint8_t code; P18::Value data; bool global; };
 
@@ -509,6 +558,7 @@ struct Room {
     bool suppressRoomEvents = false;
     bool hasFlags = false; int flags = 0;
     std::vector<CachedEvent> cache;
+    bool dirty = false; ULONGLONG lastState = 0;      // snapshot owed to the other servers
     bool IsVisible() const { const P18::Value* v = props.Get(P18::VByte(GpIsVisible)); bool b = true; if (v) P18::AsBool(*v, b); return b; }
     bool IsOpen() const { const P18::Value* v = props.Get(P18::VByte(GpIsOpen)); bool b = true; if (v) P18::AsBool(*v, b); return b; }
     int MaxPlayers() const
@@ -586,6 +636,13 @@ private:
     std::map<std::pair<uint64_t, uint32_t>, std::unique_ptr<Peer>> m_virtual;   // host side
     std::map<uint32_t, Peer*> m_relays;                                          // guest side
     std::map<uint64_t, ULONGLONG> m_lastHeard, m_lastPinged;
+    std::map<std::pair<uint64_t, std::string>, std::unique_ptr<Room>> m_snaps;   // (host, room key)
+    struct Pending { Peer* p; uint8_t type; Bytes body; uint8_t channel; bool reliable; uint32_t want; ULONGLONG deadline; };
+    std::vector<Pending> m_pending;              // operations waiting for the room directory
+    bool m_resolving = false;
+    std::map<std::string, ULONGLONG> m_absent;   // room key -> when the directory last said nobody hosts it
+    ULONGLONG m_lastListPush = 0, m_lastListRefresh = 0;
+    uint64_t Self() const { return m_tx ? m_tx->Self() : 0; }
     int m_nextUser = 1;
     ULONGLONG m_start = GetTickCount64();
 
@@ -610,6 +667,8 @@ private:
             }
             Tick();
         }
+        // Shutting down: tell the other servers now rather than letting them time out.
+        if (m_tx) for (uint64_t id : Linked()) m_tx->Send(id, Frame(FrBye, 0), true);
     }
 
     // --- ENet layer -----------------------------------------------------------------------
@@ -834,14 +893,17 @@ private:
             Flush(p);
         }
         for (Peer* p : dead) if (!p->gone) DropPeer(p, "timed out");
+        if (m_tx) { TickPending(now); TickStates(now); TickAdoptions(now); TickLobbies(now); }
     }
 
     void DropPeer(Peer* p, const char* why)
     {
         if (p->gone) return;
         p->gone = true;
+        m_pending.erase(std::remove_if(m_pending.begin(), m_pending.end(), [&](const Pending& q) { return q.p == p; }), m_pending.end());
         if (p->role == Role::Game && !p->roomName.empty()) LeaveRoom(p, why);
         if (p->relayHost) {
+            m_snaps.erase({ p->relayHost, RoomKey(p->appId, p->roomName) });
             if (m_tx) m_tx->Send(p->relayHost, Frame(FrClose, p->relayLink), true);
             m_relays.erase(p->relayLink);
             p->relayHost = 0;
@@ -892,6 +954,11 @@ private:
         // Relayed connection: everything but the key exchange goes to the room's host, in the
         // clear (the host has no key for this client; the transport is already encrypted).
         if (p->relayHost && type != 6) { Forward(p, type, body, channel, reliable); return; }
+        HandleBody(p, type, body, channel, reliable, enc);
+    }
+
+    void HandleBody(Peer* p, uint8_t type, const Bytes& body, uint8_t channel, bool reliable, bool enc)
+    {
         P18::Reader r(body.data(), body.size());
         uint8_t op = r.u8();
         P18::Params params;
@@ -921,12 +988,24 @@ private:
             return;
         }
         if (type != 2) return;                                   // only operations from here
-        // Joining a room this server doesn't have: find its host and relay from here on.
-        if (p->role == Role::Game && m_tx && (op == OpJoinGame || op == OpCreateGame)) {
+        // A room that may be on another player's machine: wait for a fresh directory first.
+        if (m_tx && !m_resolving && NeedsDirectory(p, op, params)) {
+            m_pending.push_back({ p, type, body, channel, reliable, m_tx->DirectoryVersion() + 1, GetTickCount64() + 3000 });
+            m_tx->RefreshDirectory();
+            PLV("[PhotonLocal]%s %s: op %u waits for the room directory", m_tag.c_str(), RoleName(p->role), op);
+            return;
+        }
+        // A fresh "nobody hosts it" stands for 5 s: JoinOrCreate asks on Master, then on Game.
+        if (m_resolving && op == OpJoinGame) {
+            std::string name = ParamString(params, PmRoomName);
+            if (!name.empty() && !FindRoom(p, name) && !m_tx->FindRoomHost(p->appId, name)) m_absent[RoomKey(p->appId, name)] = GetTickCount64();
+        }
+        // Joining a room this server doesn't have: relay to its host from here on.
+        if (p->role == Role::Game && m_tx && op == OpJoinGame) {
             std::string name = ParamString(params, PmRoomName);
             if (!name.empty() && !FindRoom(p, name)) {
                 uint64_t host = m_tx->FindRoomHost(p->appId, name);
-                if (host && host != m_tx->Self()) {
+                if (host && host != Self()) {
                     StartRelay(p, host, name);
                     Forward(p, type, body, channel, reliable);
                     return;
@@ -1044,10 +1123,19 @@ private:
         }
         case OpJoinLobby: {
             SendResponse(p, 3, op, 0, P18::Params());
-            P18::Params ev; ev[PmGameList] = RoomList(p->appId).Encode();
+            p->inLobby = true;
+            p->listSent = ListEntries(p->appId);
+            P18::Table list;
+            for (auto& kv : p->listSent) list.Set(P18::VString(kv.first), kv.second);
+            P18::Params ev; ev[PmGameList] = list.Encode();
             SendEvent(p, EvGameList, ev);
+            if (m_tx) m_tx->RefreshDirectory();
             break;
         }
+        case OpLeaveLobby:
+            p->inLobby = false; p->listSent.clear();
+            SendResponse(p, 3, op, 0, P18::Params());
+            break;
         case OpCreateGame: {
             std::string name = ParamString(ps, PmRoomName);
             if (name.empty()) name = NewRoomName();
@@ -1075,8 +1163,14 @@ private:
                 int max = r->MaxPlayers();
                 if (r->IsOpen() && (max == 0 || (int)r->actors.size() < max)) { pick = r; break; }
             }
-            if (!pick) { SendResponse(p, 3, op, kErrNoRandomMatchFound, P18::Params(), 0, true, "No match found"); break; }
-            P18::Params out; out[PmRoomName] = P18::VString(pick->name); out[PmAddress] = P18::VString(Address(Role::Game));
+            std::string pickName = pick ? pick->name : "";
+            if (!pick && m_tx) {                                 // another player's room
+                std::vector<RoomAd> ads; m_tx->ListRooms(p->appId, ads);
+                for (auto& ad : ads)
+                    if (ad.host != Self() && ad.visible && ad.open && (ad.max == 0 || ad.players < ad.max)) { pickName = ad.name; break; }
+            }
+            if (pickName.empty()) { SendResponse(p, 3, op, kErrNoRandomMatchFound, P18::Params(), 0, true, "No match found"); break; }
+            P18::Params out; out[PmRoomName] = P18::VString(pickName); out[PmAddress] = P18::VString(Address(Role::Game));
             SendResponse(p, 3, op, 0, out);
             break;
         }
@@ -1086,20 +1180,58 @@ private:
         }
     }
 
-    P18::Table RoomList(const std::string& app)
+    // The room properties the game lists in the lobby (GpPropsListedInLobby names them).
+    static P18::Table LobbyProps(const Room* r)
     {
-        P18::Table list;
+        P18::Table out;
+        const P18::Value* names = r->props.Get(P18::VByte(GpPropsListedInLobby));
+        if (!names || names->empty() || (*names)[0] != P18::StringArray) return out;
+        P18::Reader rd(names->data() + 1, names->size() - 1);
+        uint64_t n = rd.varint();
+        for (uint64_t i = 0; i < n && !rd.bad; i++) {
+            size_t len = (size_t)rd.varint();
+            if (!rd.need(len)) break;
+            std::string k((const char*)rd.p + rd.pos, len); rd.pos += len;
+            P18::Value key = P18::VString(k);
+            if (const P18::Value* v = r->props.Get(key)) out.Set(key, *v);
+        }
+        return out;
+    }
+    static Bytes ListInfo(int max, bool open, int players, const P18::Table& lobbyProps)
+    {
+        P18::Table info = lobbyProps;
+        info.Set(P18::VByte(GpMaxPlayers), P18::VByte((uint8_t)std::min(max, 255)));
+        info.Set(P18::VByte(GpIsOpen), P18::VBool(open));
+        info.Set(P18::VByte(GpPlayerCount), P18::VByte((uint8_t)std::min(players, 255)));
+        return info.Encode();
+    }
+    // name -> room info, for every listable room of `app`: ours, then other players'.
+    std::map<std::string, Bytes> ListEntries(const std::string& app)
+    {
+        std::map<std::string, Bytes> out;
         for (auto& kv : m_rooms) {
             Room* r = kv.second.get();
             if (r->app != app || !r->IsVisible()) continue;
-            P18::Table info;
-            int max = r->MaxPlayers();
-            info.Set(P18::VByte(GpMaxPlayers), P18::VByte((uint8_t)std::min(max, 255)));
-            info.Set(P18::VByte(GpIsOpen), P18::VBool(r->IsOpen()));
-            info.Set(P18::VByte(GpPlayerCount), P18::VByte((uint8_t)r->actors.size()));
-            list.Set(P18::VString(r->name), info.Encode());
+            out[r->name] = ListInfo(r->MaxPlayers(), r->IsOpen(), (int)r->actors.size(), LobbyProps(r));
         }
-        return list;
+        if (m_tx) {
+            std::vector<RoomAd> ads; m_tx->ListRooms(app, ads);
+            for (auto& ad : ads) {
+                if (ad.host == Self() || !ad.visible || out.count(ad.name)) continue;
+                P18::Table lp; P18::Table::Decode(ad.lobbyProps, lp);
+                out[ad.name] = ListInfo(ad.max, ad.open, ad.players, lp);
+            }
+        }
+        return out;
+    }
+    bool NeedsDirectory(Peer* p, uint8_t op, const P18::Params& ps)
+    {
+        if (p->role == Role::Master && op == OpJoinRandomGame) return true;
+        if (op != OpJoinGame || (p->role != Role::Master && p->role != Role::Game)) return false;
+        std::string name = ParamString(ps, PmRoomName);
+        if (name.empty() || FindRoom(p, name) || m_tx->FindRoomHost(p->appId, name)) return false;
+        auto a = m_absent.find(RoomKey(p->appId, name));
+        return a == m_absent.end() || GetTickCount64() - a->second > 5000;
     }
 
     // --- Game server ----------------------------------------------------------------------
@@ -1187,6 +1319,7 @@ private:
         }
 
         Actor a; a.nr = room->nextActor++; a.peer = p; a.userId = p->userId;
+        a.owner = p->isVirtual ? p->remote : Self(); a.link = p->isVirtual ? p->link : 0;
         auto pp = ps.find(PmPlayerProperties);
         if (pp != ps.end()) P18::Table::Decode(pp->second, a.props);
         if (!p->userId.empty()) a.props.Set(P18::VByte(ApUserId), P18::VString(p->userId));
@@ -1210,7 +1343,7 @@ private:
             ev[PmActorNr] = P18::VInt(a.nr);
             ev[PmPlayerProperties] = a.props.Encode();
             ev[PmActorList] = P18::VIntArray(ActorList(room));
-            for (auto& kv : room->actors) SendEvent(kv.second.peer, EvJoin, ev);
+            for (auto& kv : room->actors) if (kv.second.peer) SendEvent(kv.second.peer, EvJoin, ev);
         }
         // Replay the room's event cache to the newcomer (PUN instantiation lives here).
         for (auto& ce : room->cache) {
@@ -1219,7 +1352,9 @@ private:
             ev[PmActorNr] = P18::VInt(ce.sender);
             SendEvent(p, ce.code, ev);
         }
-        for (auto& kv : room->actors) Flush(kv.second.peer);
+        for (auto& kv : room->actors) if (kv.second.peer) Flush(kv.second.peer);
+        room->dirty = true;
+        Advertise();
     }
 
     void RaiseEvent(Peer* p, const P18::Params& ps, uint8_t channel, bool reliable)
@@ -1235,6 +1370,7 @@ private:
 
         // EventCaching: 4 AddToRoomCache, 5 AddToRoomCacheGlobal, 6 RemoveFromRoomCache,
         // 7 RemoveFromRoomCacheForActorsLeft.
+        if (cache >= 4 && cache <= 7) room->dirty = true;
         if (cache == 4 || cache == 5) room->cache.push_back({ p->actorNr, code, data, cache == 5 });
         else if (cache == 6) {
             room->cache.erase(std::remove_if(room->cache.begin(), room->cache.end(), [&](const CachedEvent& ce) {
@@ -1259,6 +1395,7 @@ private:
         bool explicitTargets = tIt != ps.end() && P18::AsIntArray(tIt->second, targets);
         for (auto& kv : room->actors) {
             const Actor& a = kv.second;
+            if (!a.peer) continue;
             bool to;
             if (explicitTargets) to = std::find(targets.begin(), targets.end(), a.nr) != targets.end();
             else if (receivers == 1) to = true;
@@ -1292,7 +1429,9 @@ private:
         ev[PmTargetActorNr] = P18::VInt(target);
         ev[PmProperties] = changes.Encode();
         ev[PmActorNr] = P18::VInt(p->actorNr);
-        for (auto& kv : room->actors) { SendEvent(kv.second.peer, EvPropertiesChanged, ev); Flush(kv.second.peer); }
+        for (auto& kv : room->actors) if (kv.second.peer) { SendEvent(kv.second.peer, EvPropertiesChanged, ev); Flush(kv.second.peer); }
+        room->dirty = true;
+        if (target == 0) Advertise();
     }
 
     // --- Transport (players on other machines) -------------------------------------------
@@ -1320,8 +1459,16 @@ private:
     void Advertise()
     {
         if (!m_tx) return;
-        std::vector<std::pair<std::string, std::string>> rooms;
-        for (auto& kv : m_rooms) rooms.push_back({ kv.second->app, kv.second->name });
+        std::vector<RoomAd> rooms;
+        for (auto& kv : m_rooms) {
+            Room* r = kv.second.get();
+            RoomAd ad;
+            ad.app = r->app; ad.visible = r->IsVisible(); ad.open = r->IsOpen();
+            ad.name = ad.visible ? r->name : HiddenName(r->app, r->name);
+            ad.players = (int)r->actors.size(); ad.max = r->MaxPlayers();
+            ad.lobbyProps = LobbyProps(r).Encode(); ad.host = Self();
+            rooms.push_back(ad);
+        }
         m_tx->RoomsChanged(rooms);
     }
 
@@ -1329,6 +1476,7 @@ private:
     {
         p->relayHost = host;
         p->relayLink = m_nextLink++;
+        p->roomName = room;
         m_relays[p->relayLink] = p;
         m_lastHeard[host] = GetTickCount64();
         Bytes f = Frame(FrOpen, p->relayLink);
@@ -1359,6 +1507,7 @@ private:
 
     void DropRemote(uint64_t id, const char* why)
     {
+        Migrate(id, why);                                        // rooms we have a snapshot of live on
         std::vector<Peer*> victims;
         for (auto& kv : m_virtual) if (kv.first.first == id) victims.push_back(kv.second.get());
         for (auto& kv : m_relays) if (kv.second->relayHost == id) victims.push_back(kv.second);
@@ -1416,19 +1565,246 @@ private:
                 }
                 break;
             }
+            case FrState: OnState(from, f); break;
+            case FrAdopt: OnAdopt(from, link, f); break;
+            case FrBye: DropRemote(from, "their game closed"); break;
             default: break;                                      // FrPing: being heard is enough
             }
         }
         // Keepalive: everyone we have a link with hears from us every 2 s; silence for 20 s
         // means they are gone (game closed, network down).
-        std::set<uint64_t> linked;
-        for (auto& kv : m_virtual) linked.insert(kv.first.first);
-        for (auto& kv : m_relays) linked.insert(kv.second->relayHost);
-        for (uint64_t id : linked) {
+        for (uint64_t id : Linked()) {
             if (now - m_lastPinged[id] >= 2000) { m_lastPinged[id] = now; m_tx->Send(id, Frame(FrPing, 0), false); }
             auto h = m_lastHeard.find(id);
             if (h == m_lastHeard.end()) m_lastHeard[id] = now;
             else if (now - h->second > 20000) DropRemote(id, "no reply for 20 s");
+        }
+    }
+
+    std::set<uint64_t> Linked()
+    {
+        std::set<uint64_t> linked;
+        for (auto& kv : m_virtual) linked.insert(kv.first.first);
+        for (auto& kv : m_relays) if (kv.second->relayHost) linked.insert(kv.second->relayHost);
+        for (auto& kv : m_rooms) for (auto& a : kv.second->actors) if (a.second.owner && a.second.owner != Self()) linked.insert(a.second.owner);
+        return linked;
+    }
+
+    // --- Deferred operations, room lists ----------------------------------------------------
+    void TickPending(ULONGLONG now)
+    {
+        if (m_pending.empty()) return;
+        uint32_t v = m_tx->DirectoryVersion();
+        std::vector<Pending> ready;
+        for (auto it = m_pending.begin(); it != m_pending.end();) {
+            if ((int32_t)(v - it->want) >= 0 || now >= it->deadline) { ready.push_back(std::move(*it)); it = m_pending.erase(it); }
+            else ++it;
+        }
+        for (auto& q : ready) {
+            if (q.p->gone) continue;
+            m_resolving = true;
+            HandleBody(q.p, q.type, q.body, q.channel, q.reliable, false);
+            m_resolving = false;
+            Flush(q.p);
+        }
+    }
+
+    // Players in a lobby get room-list updates (EvGameListUpdate) as rooms come and go.
+    void TickLobbies(ULONGLONG now)
+    {
+        bool any = false;
+        for (auto& kv : m_peers) if (kv.second->inLobby) { any = true; break; }
+        if (!any) return;
+        if (now - m_lastListRefresh >= 4000) { m_lastListRefresh = now; m_tx->RefreshDirectory(); }
+        if (now - m_lastListPush < 1000) return;
+        m_lastListPush = now;
+        for (auto& kv : m_peers) {
+            Peer* p = kv.second.get();
+            if (!p->inLobby) continue;
+            std::map<std::string, Bytes> cur = ListEntries(p->appId);
+            P18::Table upd;
+            for (auto& e : cur) { auto o = p->listSent.find(e.first); if (o == p->listSent.end() || o->second != e.second) upd.Set(P18::VString(e.first), e.second); }
+            for (auto& o : p->listSent) if (!cur.count(o.first)) {
+                P18::Table gone; gone.Set(P18::VByte(GpRemoved), P18::VBool(true));
+                upd.Set(P18::VString(o.first), gone.Encode());
+            }
+            if (upd.e.empty()) continue;
+            p->listSent.swap(cur);
+            P18::Params ev; ev[PmGameList] = upd.Encode();
+            SendEvent(p, EvGameListUpdate, ev);
+            Flush(p);
+        }
+    }
+
+    // --- Room snapshots and host migration ------------------------------------------------
+    static void Put32LE(Bytes& b, uint32_t v) { for (int i = 0; i < 4; i++) b.push_back((uint8_t)(v >> (8 * i))); }
+    static void Put64LE(Bytes& b, uint64_t v) { for (int i = 0; i < 8; i++) b.push_back((uint8_t)(v >> (8 * i))); }
+    static void PutBlob(Bytes& b, const Bytes& v) { Put32LE(b, (uint32_t)v.size()); b.insert(b.end(), v.begin(), v.end()); }
+    struct Cursor {
+        const Bytes& b; size_t pos; bool bad = false;
+        Cursor(const Bytes& d, size_t p) : b(d), pos(p) {}
+        bool need(size_t n) { if (pos + n > b.size()) bad = true; return !bad; }
+        uint8_t u8() { return need(1) ? b[pos++] : 0; }
+        uint32_t u32() { uint32_t v = 0; if (need(4)) { for (int i = 0; i < 4; i++) v |= (uint32_t)b[pos + i] << (8 * i); pos += 4; } return v; }
+        uint64_t u64() { uint64_t v = 0; if (need(8)) { for (int i = 0; i < 8; i++) v |= (uint64_t)b[pos + i] << (8 * i); pos += 8; } return v; }
+        std::string str() { std::string s; if (!bad && !GetStr16(b, pos, s)) bad = true; return s; }
+        Bytes blob() { uint32_t n = u32(); Bytes v; if (need(n)) { v.assign(b.begin() + pos, b.begin() + pos + n); pos += n; } return v; }
+    };
+
+    // The host sends each other server in a room a snapshot whenever it changes (at most
+    // every 250 ms). If the host goes away, the players left rebuild the room from it.
+    void TickStates(ULONGLONG now)
+    {
+        for (auto& kv : m_rooms) {
+            Room* r = kv.second.get();
+            if (!r->dirty || now - r->lastState < 250) continue;
+            r->dirty = false; r->lastState = now;
+            std::set<uint64_t> to;
+            for (auto& a : r->actors) if (a.second.owner && a.second.owner != Self()) to.insert(a.second.owner);
+            if (to.empty()) continue;
+            Bytes f = Frame(FrState, 0);
+            PutStr16(f, r->app); PutStr16(f, r->name); PutBlob(f, r->props.Encode());
+            Put32LE(f, (uint32_t)r->masterClient); Put32LE(f, (uint32_t)r->nextActor);
+            f.push_back(r->hasFlags ? 1 : 0); Put32LE(f, (uint32_t)r->flags); f.push_back(r->suppressRoomEvents ? 1 : 0);
+            Put32LE(f, (uint32_t)r->actors.size());
+            for (auto& a : r->actors) {
+                Put32LE(f, (uint32_t)a.first); Put64LE(f, a.second.owner); Put32LE(f, a.second.link);
+                PutStr16(f, a.second.userId); PutBlob(f, a.second.props.Encode());
+            }
+            Put32LE(f, (uint32_t)r->cache.size());
+            for (auto& c : r->cache) { Put32LE(f, (uint32_t)c.sender); f.push_back(c.code); f.push_back(c.global ? 1 : 0); PutBlob(f, c.data); }
+            for (uint64_t id : to) m_tx->Send(id, f, true);
+        }
+    }
+
+    void OnState(uint64_t from, const Bytes& f)
+    {
+        Cursor c(f, 5);
+        auto r = std::make_unique<Room>();
+        r->app = c.str(); r->name = c.str();
+        P18::Table::Decode(c.blob(), r->props);
+        r->masterClient = (int)c.u32(); r->nextActor = (int)c.u32();
+        r->hasFlags = c.u8() != 0; r->flags = (int)c.u32(); r->suppressRoomEvents = c.u8() != 0;
+        uint32_t na = c.u32();
+        for (uint32_t i = 0; i < na && !c.bad; i++) {
+            Actor a; a.nr = (int)c.u32(); a.owner = c.u64(); a.link = c.u32(); a.userId = c.str();
+            P18::Table::Decode(c.blob(), a.props);
+            r->actors[a.nr] = a;
+        }
+        uint32_t nc = c.u32();
+        for (uint32_t i = 0; i < nc && !c.bad; i++) {
+            CachedEvent e; e.sender = (int)c.u32(); e.code = c.u8(); e.global = c.u8() != 0; e.data = c.blob();
+            r->cache.push_back(e);
+        }
+        if (c.bad) { Logf("[PhotonLocal]%s bad room snapshot from %llu", m_tag.c_str(), (unsigned long long)from); return; }
+        std::string key = RoomKey(r->app, r->name);
+        bool inIt = false;
+        for (auto& kv : m_relays) if (kv.second->relayHost == from && RoomKey(kv.second->appId, kv.second->roomName) == key) inIt = true;
+        if (inIt) m_snaps[{ from, key }] = std::move(r);
+    }
+
+    // Host `lost` is gone. Every remaining server picks the same new master from the same
+    // snapshot; that player's server takes the room, the rest re-attach to it (ADOPT).
+    void Migrate(uint64_t lost, const char* why)
+    {
+        std::vector<std::string> keys;
+        for (auto& kv : m_snaps) if (kv.first.first == lost) keys.push_back(kv.first.second);
+        for (auto& key : keys) {
+            auto sit = m_snaps.find({ lost, key });
+            std::unique_ptr<Room> s = std::move(sit->second);
+            m_snaps.erase(sit);
+            std::vector<Peer*> mine;
+            for (auto& kv : m_relays) {
+                Peer* p = kv.second;
+                if (p->relayHost == lost && RoomKey(p->appId, p->roomName) == key) mine.push_back(p);
+            }
+            if (mine.empty()) continue;
+            std::vector<int> gone;
+            for (auto& a : s->actors) if (a.second.owner == lost) gone.push_back(a.first);
+            for (int nr : gone) s->actors.erase(nr);
+            if (s->actors.empty()) continue;
+            s->cache.erase(std::remove_if(s->cache.begin(), s->cache.end(), [&](const CachedEvent& ce) {
+                return !ce.global && std::find(gone.begin(), gone.end(), ce.sender) != gone.end();
+            }), s->cache.end());
+            int oldMaster = s->masterClient;
+            int master = s->actors.count(oldMaster) ? oldMaster : s->actors.begin()->first;
+            s->masterClient = master;
+            uint64_t newHost = s->actors[master].owner;
+            for (Peer* p : mine)
+                for (auto& a : s->actors) if (a.second.owner == Self() && a.second.link == p->relayLink) p->actorNr = a.first;
+            ULONGLONG now = GetTickCount64();
+            std::string name = s->name;
+            if (newHost == Self()) {
+                for (auto& a : s->actors) {
+                    a.second.peer = nullptr;
+                    if (a.second.owner == Self()) {
+                        for (Peer* p : mine) if (p->actorNr == a.first) a.second.peer = p;
+                        a.second.link = 0;
+                        if (!a.second.peer) a.second.adoptBy = now;      // not ours any more: drop it
+                    } else a.second.adoptBy = now + 15000;
+                }
+                for (Peer* p : mine) { m_relays.erase(p->relayLink); p->relayHost = 0; p->relayLink = 0; }
+                s->dirty = true;
+                m_rooms[key] = std::move(s);
+                Logf("[PhotonLocal]%s room \"%s\" lost its host (%s) -- this player hosts it now", m_tag.c_str(), name.c_str(), why);
+                Advertise();
+            } else {
+                for (Peer* p : mine) {
+                    p->relayHost = newHost;
+                    Bytes f = Frame(FrAdopt, p->relayLink);
+                    PutStr16(f, p->appId); PutStr16(f, p->roomName); Put32LE(f, (uint32_t)p->actorNr);
+                    PutStr16(f, p->userId); PutStr16(f, p->nickName);
+                    m_tx->Send(newHost, f, true);
+                }
+                m_lastHeard[newHost] = now;
+                Logf("[PhotonLocal]%s room \"%s\" lost its host (%s) -- moving to %llu", m_tag.c_str(), name.c_str(), why, (unsigned long long)newHost);
+            }
+            // Our own players see the old host's players leave and the master switch, as on Photon.
+            for (size_t i = 0; i < gone.size(); i++) {
+                P18::Params ev; ev[PmActorNr] = P18::VInt(gone[i]);
+                if (master != oldMaster) ev[PmMasterClientId] = P18::VInt(master);
+                for (Peer* p : mine) SendEvent(p, EvLeave, ev);
+            }
+            for (Peer* p : mine) Flush(p);
+        }
+    }
+
+    void OnAdopt(uint64_t from, uint32_t link, const Bytes& f)
+    {
+        Cursor c(f, 5);
+        std::string app = c.str(), room = c.str(); int nr = (int)c.u32();
+        std::string uid = c.str(), nick = c.str();
+        if (c.bad) return;
+        std::string key = RoomKey(app, room);
+        if (!m_rooms.count(key)) {                               // they noticed the host was gone first
+            std::vector<uint64_t> hosts;
+            for (auto& kv : m_snaps) if (kv.first.second == key) hosts.push_back(kv.first.first);
+            for (uint64_t h : hosts) Migrate(h, "another player lost contact with it");
+        }
+        auto rit = m_rooms.find(key);
+        Actor* a = nullptr;
+        if (rit != m_rooms.end()) { auto ait = rit->second->actors.find(nr); if (ait != rit->second->actors.end()) a = &ait->second; }
+        if (!a || a->peer || a->owner != from) { m_tx->Send(from, Frame(FrClose, link), true); return; }
+        auto vp = std::make_unique<Peer>();
+        vp->role = Role::Game; vp->isVirtual = true; vp->remote = from; vp->link = link;
+        vp->sock = INVALID_SOCKET; vp->appId = app; vp->userId = uid; vp->nickName = nick;
+        vp->roomName = room; vp->actorNr = nr; vp->lastRecv = GetTickCount64();
+        a->peer = vp.get(); a->link = link; a->adoptBy = 0;
+        rit->second->dirty = true;
+        m_virtual[{ from, link }] = std::move(vp);
+        Logf("[PhotonLocal]%s actor %d (%s) re-attached to \"%s\"", m_tag.c_str(), nr, uid.c_str(), room.c_str());
+    }
+
+    // Players who never re-attached after a host change are dropped from the room.
+    void TickAdoptions(ULONGLONG now)
+    {
+        std::vector<std::pair<std::string, int>> late;
+        for (auto& kv : m_rooms)
+            for (auto& a : kv.second->actors)
+                if (!a.second.peer && a.second.adoptBy && now > a.second.adoptBy) late.push_back({ kv.first, a.first });
+        for (auto& l : late) {
+            auto it = m_rooms.find(l.first);
+            if (it != m_rooms.end()) RemoveActor(it->second.get(), l.second, "did not come back after the host left");
         }
     }
 
@@ -1438,6 +1814,13 @@ private:
         int nr = p->actorNr;
         p->roomName.clear(); p->actorNr = 0;
         if (!room) return;
+        auto it = room->actors.find(nr);
+        if (it == room->actors.end() || it->second.peer != p) return;
+        RemoveActor(room, nr, why);
+    }
+
+    void RemoveActor(Room* room, int nr, const char* why)
+    {
         room->actors.erase(nr);
         Logf("[PhotonLocal] actor %d left \"%s\" (%s) -- %zu player(s) left", nr, room->name.c_str(), why, room->actors.size());
         if (room->actors.empty()) {
@@ -1446,6 +1829,7 @@ private:
             Advertise();
             return;
         }
+        room->dirty = true;
         room->cache.erase(std::remove_if(room->cache.begin(), room->cache.end(), [&](const CachedEvent& ce) {
             return ce.sender == nr && !ce.global;
         }), room->cache.end());
@@ -1454,7 +1838,8 @@ private:
         P18::Params ev;
         ev[PmActorNr] = P18::VInt(nr);
         if (masterChanged) ev[PmMasterClientId] = P18::VInt(room->masterClient);
-        for (auto& kv : room->actors) { SendEvent(kv.second.peer, EvLeave, ev); Flush(kv.second.peer); }
+        for (auto& kv : room->actors) if (kv.second.peer) { SendEvent(kv.second.peer, EvLeave, ev); Flush(kv.second.peer); }
+        Advertise();
     }
 };
 

@@ -696,6 +696,32 @@ void UCO_RegisterCallbackPatcher(int iCallback, UCO_CallbackPatcherFn fn)
     UCOLOG("[UCOnline2] Callback patcher registered for iCallback=%d", iCallback);
 }
 
+struct CallbackFilterEntry { int iCallback; UCO_CallbackFilterFn fn; };
+static std::vector<CallbackFilterEntry> g_CallbackFilters;
+
+void UCO_RegisterCallbackFilter(int iCallback, UCO_CallbackFilterFn fn)
+{
+    if (!fn) return;
+    AcquireSRWLockExclusive(&g_CallbackPatcherLock);
+    g_CallbackFilters.push_back({ iCallback, fn });
+    ReleaseSRWLockExclusive(&g_CallbackPatcherLock);
+    UCOLOG("[UCOnline2] Callback filter registered for iCallback=%d", iCallback);
+}
+
+// True = a plugin keeps this callback from the game.
+static bool RunCallbackFilters(int iCallback, const uint8* pBuf, uint32 cbBuf)
+{
+    if (!pBuf || cbBuf == 0) return false;
+    bool hide = false;
+    AcquireSRWLockShared(&g_CallbackPatcherLock);
+    for (size_t i = 0; i < g_CallbackFilters.size() && !hide; i++)
+        if (g_CallbackFilters[i].iCallback == iCallback && g_CallbackFilters[i].fn(pBuf, cbBuf))
+            hide = true;
+    ReleaseSRWLockShared(&g_CallbackPatcherLock);
+    if (hide) UCOLOG_HOT("[UCOnline2] callback %d kept from the game by a plugin", iCallback);
+    return hide;
+}
+
 // Steam reports stats and achievement callbacks against the app the SESSION is
 // running as -- our spoofed AppId -- but the game compares them against the id
 // it got from GetAppID, which we answer with ogAppId. The two disagree, the
@@ -1117,6 +1143,8 @@ void CCallbackDispatcher::DispatchFrame(HSteamPipe hPipe, bool bServer)
 				bSkip = pPaint->unWide == 1 || pPaint->unTall == 1;
 			}
 			RunCallbackPatchers(msg.m_iCallback, msg.m_pubParam, msg.m_cubParam);
+			if (RunCallbackFilters(msg.m_iCallback, msg.m_pubParam, msg.m_cubParam))
+				bSkip = true;
 		}
 
 		if (!bSkip)
@@ -1179,10 +1207,15 @@ void CCallbackDispatcher::DispatchFrameSafe(HSteamPipe hPipe, bool bServer)
 		}
 		else
 		{
+			bool bHide = false;
 			if (!bServer)
+			{
 				RunCallbackPatchers(msg.m_iCallback, msg.m_pubParam, msg.m_cubParam);
-			DispatchToTarget(msg.m_iCallback, msg.m_pubParam, msg.m_cubParam,
-				msg.m_hSteamUser, bServer);
+				bHide = RunCallbackFilters(msg.m_iCallback, msg.m_pubParam, msg.m_cubParam);
+			}
+			if (!bHide)
+				DispatchToTarget(msg.m_iCallback, msg.m_pubParam, msg.m_cubParam,
+					msg.m_hSteamUser, bServer);
 		}
 
 		bDispatched = true;

@@ -97,6 +97,7 @@ S_API void S_CALLTYPE SteamAPI_ManualDispatch_RunFrame(HSteamPipe hPipe)
 }
 
 static void RunPluginCallbackPatchers(int iCallback, uint8* pBuf, uint32 cbBuf);   // dllmain.cpp
+static bool RunCallbackFilters(int iCallback, const uint8* pBuf, uint32 cbBuf);     // dllmain.cpp
 
 S_API bool S_CALLTYPE SteamAPI_ManualDispatch_GetNextCallback(HSteamPipe hPipe, CallbackMsg_t* pMsg)
 {
@@ -122,14 +123,22 @@ S_API bool S_CALLTYPE SteamAPI_ManualDispatch_GetNextCallback(HSteamPipe hPipe, 
 						return true;
 					}
 
-					if (pDisp->m_pfnBGetCallback(hPipe, pMsg))
+					while (pDisp->m_pfnBGetCallback(hPipe, pMsg))
 					{
+						// Plugins see real callbacks here too (the RunCallbacks path already
+						// shows them every one); user pipe only, like that path. A callback a
+						// plugin filters out is freed and the next one fetched.
+						if (hPipe != g_ServerPipe && pMsg->m_iCallback != SteamAPICallCompleted_t::k_iCallback)
+						{
+							RunPluginCallbackPatchers(pMsg->m_iCallback, pMsg->m_pubParam, pMsg->m_cubParam);
+							if (RunCallbackFilters(pMsg->m_iCallback, pMsg->m_pubParam, pMsg->m_cubParam))
+							{
+								pDisp->m_pfnFreeLastCallback(hPipe);
+								continue;
+							}
+						}
 						pDisp->m_ManualCbId = pMsg->m_iCallback;
 						pDisp->m_ManualCbSize = pMsg->m_cubParam;
-						// Plugins see real callbacks here too (the RunCallbacks path already
-						// shows them every one); user pipe only, like that path.
-						if (hPipe != g_ServerPipe && pMsg->m_iCallback != SteamAPICallCompleted_t::k_iCallback)
-							RunPluginCallbackPatchers(pMsg->m_iCallback, pMsg->m_pubParam, pMsg->m_cubParam);
 						return true;
 					}
 

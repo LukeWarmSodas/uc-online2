@@ -565,6 +565,7 @@ S_API ESteamAPIInitResult S_CALLTYPE SteamInternal_SteamAPI_Init(const char* psz
 				ctx.HSteamPipe       = g_ClientPipe;
 				ctx.Log              = &UCOLOG;
 				ctx.RegisterCallbackPatcher = &UCO_RegisterCallbackPatcher;
+				ctx.RegisterCallbackFilter = &UCO_RegisterCallbackFilter;
 				s_PluginLoader.InitPlugins(&ctx);
 
 				if (splitSteamContext)

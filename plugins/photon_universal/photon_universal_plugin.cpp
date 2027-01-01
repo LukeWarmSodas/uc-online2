@@ -141,6 +141,25 @@ static UcoPhotonLocal::Server* g_LocalServer = nullptr;
 static UcoPhotonSteam::SteamTransport* g_SteamTransport = nullptr;   // players on other machines
 static void OnLobbyEnterCb(uint8_t* buf, uint32_t cb) { if (g_SteamTransport) g_SteamTransport->OnLobbyEnter(buf, cb); }
 static void OnSessionRequestCb(uint8_t* buf, uint32_t cb) { if (g_SteamTransport) g_SteamTransport->OnSessionRequest(buf, cb); }
+// The directory lobby's callbacks never reach the game. Lobby callbacks carry the lobby id
+// first, except LobbyCreated_t (513: EResult, then the id at +8).
+#define UCO_LOBBY_FILTER(id) static int OurLobbyFilter##id(const uint8_t* b, uint32_t cb) { return g_SteamTransport && g_SteamTransport->IsOurLobbyCallback(id, b, cb); }
+UCO_LOBBY_FILTER(504) UCO_LOBBY_FILTER(505) UCO_LOBBY_FILTER(506) UCO_LOBBY_FILTER(507)
+UCO_LOBBY_FILTER(509) UCO_LOBBY_FILTER(512) UCO_LOBBY_FILTER(513)
+// Steam join requests, logged to tell "Steam never asked the game to join" from a later stall.
+static void OnLobbyJoinRequestedCb(uint8_t* buf, uint32_t cb)
+{
+    if (cb < 16) return;
+    uint64_t lobby, fr; memcpy(&lobby, buf, 8); memcpy(&fr, buf + 8, 8);
+    LOG("[Universal] LocalMode: Steam asks the game to join lobby %llu (via %llu)", (unsigned long long)lobby, (unsigned long long)fr);
+}
+static void OnRichPresenceJoinRequestedCb(uint8_t* buf, uint32_t cb)
+{
+    if (cb < 264) return;
+    uint64_t fr; memcpy(&fr, buf, 8);
+    char connect[257]; memcpy(connect, buf + 8, 256); connect[256] = 0;
+    LOG("[Universal] LocalMode: Steam sends a rich-presence join (via %llu, connect \"%s\") -- the game may not handle these", (unsigned long long)fr, connect);
+}
 
 static void LocalServerLog(const char* line) { if (g_Log) g_Log("%s", line); }
 
@@ -1344,9 +1363,21 @@ extern "C" __declspec(dllexport) int __cdecl UCO_PluginInit(const UCO_PluginCont
         // Other players reach this server (and it reaches theirs) over Steam networking.
         g_SteamTransport = new UcoPhotonSteam::SteamTransport();
         if (ctx->RegisterCallbackPatcher &&
-            g_SteamTransport->Init(ctx->pSteamUser, ctx->pSteamMatchmaking)) {
+            g_SteamTransport->Init(ctx->pSteamUser, ctx->pSteamMatchmaking, ctx->pSteamUtils, ctx->OriginalAppId)) {
             ctx->RegisterCallbackPatcher(504, &OnLobbyEnterCb);          // LobbyEnter_t
             ctx->RegisterCallbackPatcher(1251, &OnSessionRequestCb);     // SteamNetworkingMessagesSessionRequest_t
+            ctx->RegisterCallbackPatcher(333, &OnLobbyJoinRequestedCb);  // GameLobbyJoinRequested_t
+            ctx->RegisterCallbackPatcher(337, &OnRichPresenceJoinRequestedCb);   // GameRichPresenceJoinRequested_t
+            // The room directory needs its lobby hidden from the game (hosts v1.20.31+).
+            if (UCO_CTX_HAS(ctx, RegisterCallbackFilter) && ctx->RegisterCallbackFilter) {
+                ctx->RegisterCallbackFilter(504, &OurLobbyFilter504); ctx->RegisterCallbackFilter(505, &OurLobbyFilter505);
+                ctx->RegisterCallbackFilter(506, &OurLobbyFilter506); ctx->RegisterCallbackFilter(507, &OurLobbyFilter507);
+                ctx->RegisterCallbackFilter(509, &OurLobbyFilter509); ctx->RegisterCallbackFilter(512, &OurLobbyFilter512);
+                ctx->RegisterCallbackFilter(513, &OurLobbyFilter513);
+                g_SteamTransport->MakeDirectoryLobby();
+            } else {
+                LOG("[Universal] LocalMode: host too old for the room directory -- room lists only show rooms of players in your Steam lobby");
+            }
             g_LocalServer->SetTransport(g_SteamTransport);
         } else {
             delete g_SteamTransport; g_SteamTransport = nullptr;
@@ -1376,7 +1407,7 @@ extern "C" __declspec(dllexport) void __cdecl UCO_PluginShutdown(void)
     MH_DisableHook(MH_ALL_HOOKS);
     MH_Uninitialize();
     if (g_LocalServer) { g_LocalServer->Stop(); delete g_LocalServer; g_LocalServer = nullptr; }
-    if (g_SteamTransport) { delete g_SteamTransport; g_SteamTransport = nullptr; }   // after the server thread is gone
+    if (g_SteamTransport) { g_SteamTransport->Shutdown(); delete g_SteamTransport; g_SteamTransport = nullptr; }   // after the server thread is gone
     LOG("[Universal] plugin shutdown");
 }
 

@@ -680,6 +680,7 @@ void InstallSteamSpoofHooks();
 // Plugin callback patcher registry. UCO_CallbackPatcherFn is declared
 // in include/uco_plugin.h which must be included before this header.
 void UCO_RegisterCallbackPatcher(int iCallback, UCO_CallbackPatcherFn fn);
+void UCO_RegisterCallbackFilter(int iCallback, UCO_CallbackFilterFn fn);
 
 // Defined in dllmain.cpp; api_client.h calls InitPlugins() on it
 // after SteamAPI_Init succeeds.
