@@ -120,6 +120,13 @@ bool MONO_DescribeObject(MonoObject* obj, char* out, size_t outSize);
 // null or non-string objects. Unlike MONO_DescribeObject it adds no decoration.
 bool MONO_StringToUtf8(MonoObject* obj, char* out, size_t outSize);
 
+// Set an instance field of `obj` by name through mono_field_set_value, which applies
+// the GC write barrier (a raw store of a reference can be missed by incremental GC).
+// `valuePtr` points at the value: MonoString** for a string, int32_t* for an int, ...
+// Set isReference for reference-type fields (strings, objects): mono_field_set_value takes
+// THOSE as the object pointer itself, not its address (IL2CPP's takes the address).
+bool MONO_SetFieldByName(MonoObject* obj, const char* fieldName, void* valuePtr, bool isReference);
+
 #ifdef __cplusplus
 }
 #endif

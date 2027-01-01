@@ -29,6 +29,7 @@ typedef const char*          (*Fn_il2cpp_method_get_name)(const MethodInfo*);
 typedef uint32_t             (*Fn_il2cpp_method_get_param_count)(const MethodInfo*);
 typedef void*                (*Fn_il2cpp_class_get_field_from_name)(Il2CppClass*, const char*);
 typedef size_t               (*Fn_il2cpp_field_get_offset)(void*);
+typedef void                 (*Fn_il2cpp_field_set_value)(Il2CppObject*, void*, void*);
 
 static HMODULE g_hGameAssembly = nullptr;
 static bool    g_bReady        = false;
@@ -53,6 +54,7 @@ static Fn_il2cpp_method_get_name             g_method_get_name             = nul
 static Fn_il2cpp_method_get_param_count      g_method_get_param_count      = nullptr;
 static Fn_il2cpp_class_get_field_from_name   g_class_get_field_from_name   = nullptr;
 static Fn_il2cpp_field_get_offset            g_field_get_offset            = nullptr;
+static Fn_il2cpp_field_set_value             g_field_set_value             = nullptr;
 static Il2CppClass*                          g_byteClass                   = nullptr;
 
 #define RESOLVE(name) \
@@ -107,6 +109,8 @@ bool IL2CPP_TryInit(void)
         GetProcAddress(g_hGameAssembly, "il2cpp_class_get_field_from_name");
     g_field_get_offset       = (Fn_il2cpp_field_get_offset)
         GetProcAddress(g_hGameAssembly, "il2cpp_field_get_offset");
+    g_field_set_value        = (Fn_il2cpp_field_set_value)
+        GetProcAddress(g_hGameAssembly, "il2cpp_field_set_value");
 
     // Attach the current native thread to the IL2CPP domain so we
     // can call into managed code safely. Required before any
@@ -459,6 +463,16 @@ int IL2CPP_GetFieldOffset(Il2CppClass* klass, const char* fieldName)
     void* field = g_class_get_field_from_name(klass, fieldName);
     if (!field) return -1;
     return (int)g_field_get_offset(field);
+}
+
+bool IL2CPP_SetFieldByName(Il2CppObject* obj, const char* fieldName, void* valuePtr)
+{
+    if (!g_bReady || !obj || !fieldName || !valuePtr) return false;
+    if (!g_object_get_class || !g_class_get_field_from_name || !g_field_set_value) return false;
+    void* field = g_class_get_field_from_name(g_object_get_class(obj), fieldName);
+    if (!field) return false;
+    g_field_set_value(obj, field, valuePtr);
+    return true;
 }
 
 bool IL2CPP_StringToUtf8(Il2CppObject* obj, char* out, size_t outSize)

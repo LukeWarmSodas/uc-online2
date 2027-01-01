@@ -29,6 +29,7 @@ typedef void*          (*Fn_mono_class_get_field_from_name)(MonoClass*, const ch
 typedef void*          (*Fn_mono_class_vtable)(MonoDomain*, MonoClass*);
 typedef void           (*Fn_mono_field_static_set_value)(void* /*MonoVTable*/, void* /*MonoClassField*/, void*);
 typedef uint32_t       (*Fn_mono_field_get_offset)(void* /*MonoClassField*/);
+typedef void           (*Fn_mono_field_set_value)(MonoObject*, void* /*MonoClassField*/, void*);
 typedef MonoMethod*    (*Fn_mono_class_get_methods)(MonoClass*, void**);
 typedef const char*    (*Fn_mono_method_get_name)(MonoMethod*);
 typedef void*          (*Fn_mono_method_signature)(MonoMethod*);
@@ -63,6 +64,7 @@ static Fn_mono_class_get_field_from_name  g_class_get_field_from_name  = nullptr
 static Fn_mono_class_vtable               g_class_vtable               = nullptr;
 static Fn_mono_field_static_set_value     g_field_static_set_value     = nullptr;
 static Fn_mono_field_get_offset           g_field_get_offset           = nullptr;
+static Fn_mono_field_set_value            g_field_set_value            = nullptr;
 static Fn_mono_class_get_methods          g_class_get_methods          = nullptr;
 static Fn_mono_method_get_name            g_method_get_name            = nullptr;
 static Fn_mono_method_signature           g_method_signature           = nullptr;
@@ -110,6 +112,7 @@ bool MONO_TryInit(void)
     g_field_static_set_value    = (Fn_mono_field_static_set_value)   GetProcAddress(g_hMono, "mono_field_static_set_value");
     g_field_get_offset          = (Fn_mono_field_get_offset)         GetProcAddress(g_hMono, "mono_field_get_offset");
     g_gchandle_new              = (Fn_mono_gchandle_new)             GetProcAddress(g_hMono, "mono_gchandle_new");
+    g_field_set_value           = (Fn_mono_field_set_value)          GetProcAddress(g_hMono, "mono_field_set_value");
     // Optional: method enumeration (MONO_FindMethodPtrs). Missing exports just
     // mean we fall back to the single first match.
     g_class_get_methods         = (Fn_mono_class_get_methods)        GetProcAddress(g_hMono, "mono_class_get_methods");
@@ -316,6 +319,16 @@ int MONO_GetFieldOffset(MonoClass* klass, const char* fieldName)
     void* field = g_class_get_field_from_name(klass, fieldName);
     if (!field) return -1;
     return (int)g_field_get_offset(field);
+}
+
+bool MONO_SetFieldByName(MonoObject* obj, const char* fieldName, void* valuePtr, bool isReference)
+{
+    if (!g_bReady || !obj || !fieldName || !valuePtr) return false;
+    if (!g_object_get_class || !g_class_get_field_from_name || !g_field_set_value) return false;
+    void* field = g_class_get_field_from_name(g_object_get_class(obj), fieldName);
+    if (!field) return false;
+    g_field_set_value(obj, field, isReference ? *(void**)valuePtr : valuePtr);
+    return true;
 }
 
 bool MONO_SetStaticFieldByName(MonoClass* klass, const char* fieldName, void* valuePtr)

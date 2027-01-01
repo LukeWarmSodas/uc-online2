@@ -23,6 +23,10 @@
 //                       ; (failed connect/auth and dropped connections are
 //                       ;  always logged, with or without it)
 //
+//   LocalMode=1         ; no Photon app at all: a Photon server runs inside the
+//                       ; game on 127.0.0.1 and the game connects to it
+//                       ; (photon_local_server.h). Realtime/PUN only for now.
+//
 //   [Fusion]
 //   PhotonAppIdFusion=<your Fusion app GUID>
 //   ForcedAuthType=0
@@ -33,6 +37,7 @@
 //
 // MinHook is statically linked.
 // ============================================================
+#include "photon_local_server.h"   // includes winsock2.h, so it goes before <Windows.h>
 #include <Windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -125,6 +130,44 @@ static bool g_PhotonVerbose = false;
 // dashboard's "allow anonymous" ticked); a publisher app requiring Steam/custom auth
 // rejects it server-side, and the failed auth shows in the response log.
 static bool g_PhotonKeepGameApp = false;
+
+// LocalMode=1 ([Realtime] / [PUN]): no Photon Cloud. The plugin runs a Photon server on
+// 127.0.0.1 (NameServer 5058 / Master 5055 / Game 5056) and points the game's
+// ConnectUsingSettings at it. Auth is accepted as-is, so the game keeps its own AppIds and
+// auth goes out as None, like KeepGameApp.
+static bool g_PhotonLocalMode = false;
+static UcoPhotonLocal::Server* g_LocalServer = nullptr;
+
+static void LocalServerLog(const char* line) { if (g_Log) g_Log("%s", line); }
+
+// Rewrites an AppSettings object in place so the client connects to the local server.
+// setStr/setVal write one field by name through the runtime (with its GC write barrier).
+typedef void* (*Fn_NewStr)(const char*);
+typedef bool  (*Fn_SetField)(void* obj, const char* field, void* value, bool isReference);
+static void ApplyLocalSettings(void* settings, Fn_NewStr newStr, Fn_SetField setField, const char* tag)
+{
+    if (!settings) return;
+    // FixedRegion is left alone: the local server ignores the region, and a game that clears
+    // it to build a region list (R.E.P.O.'s host menu) needs the GetRegions + ping step that
+    // a forced region would skip. That step gets one region, "local", at 127.0.0.1.
+    void* server = newStr("127.0.0.1");
+    void* none = nullptr;
+    int32_t port = 5058, authMode = 0 /* AuthModeOption.Auth */;
+    uint8_t udp = 0 /* ConnectionProtocol.Udp */, yes = 1, no = 0;
+    int ok = 0, total = 0;
+    #define SETF(name, ptr, ref) do { ++total; if (setField(settings, name, ptr, ref)) ++ok; else LOG("%s LocalMode: AppSettings.%s not set", tag, name); } while (0)
+    if (!server) { LOG("%s LocalMode: could not create strings -- leaving settings alone", tag); return; }
+    SETF("Server", &server, true);
+    SETF("Port", &port, false);
+    SETF("UseNameServer", &yes, false);
+    SETF("Protocol", &udp, false);
+    SETF("AuthMode", &authMode, false); // AuthOnceWss would switch the NameServer hop to WebSockets
+    SETF("ProxyServer", &none, true);
+    SETF("EnableProtocolFallback", &no, false);
+    SETF("BestRegionSummaryFromStorage", &none, true);
+    #undef SETF
+    LOG("%s LocalMode: ConnectUsingSettings -> 127.0.0.1:5058 (UDP) [%d/%d fields]", tag, ok, total);
+}
 static const unsigned int kAuthTypeNone = 255;   // Photon CustomAuthenticationType.None
 
 static const char* PhotonOpName(uint8_t op)
@@ -651,6 +694,17 @@ static bool InstallHook(void* target, void* detour, void** original,
     return true;
 }
 
+// LocalMode: point every ConnectUsingSettings at the local server.
+typedef bool (__fastcall *Fn_ConnectUsingSettings)(void* pThis, void* settings, const void* mi);
+static Fn_ConnectUsingSettings g_pfnOrigConnectUsingSettings = nullptr;
+static void* NewStrIL2CPP(const char* s) { return IL2CPP_StringNew(s); }
+static bool SetFieldIL2CPP(void* o, const char* f, void* v, bool) { return IL2CPP_SetFieldByName((Il2CppObject*)o, f, v); }
+static bool __fastcall Hooked_ConnectUsingSettings(void* pThis, void* settings, const void* mi)
+{
+    ApplyLocalSettings(settings, &NewStrIL2CPP, &SetFieldIL2CPP, "[Realtime]");
+    return g_pfnOrigConnectUsingSettings(pThis, settings, mi);
+}
+
 static bool TryInstall()
 {
     if (!IL2CPP_IsReady()) return false;
@@ -706,6 +760,13 @@ static bool TryInstall()
         _snprintf_s(label, sizeof(label), _TRUNCATE, "SendOperation[%d]", i);
         if (InstallHook(sendOps[i], kSendOpDetours[i],
             (void**)&g_pfnOrigSendOp[i], label)) ++installed;
+    }
+
+    if (g_PhotonLocalMode) {
+        fn = IL2CPP_FindMethodPtr("PhotonRealtime", "Photon.Realtime",
+            "LoadBalancingClient", "ConnectUsingSettings", 1);
+        if (InstallHook(fn, (void*)&Hooked_ConnectUsingSettings,
+            (void**)&g_pfnOrigConnectUsingSettings, "ConnectUsingSettings (LocalMode)")) ++installed;
     }
 
     if (installed == 0) return false;
@@ -974,6 +1035,17 @@ static void InstallResponseLogging()
         g_PhotonVerbose ? "VerboseLog: every response" : "failures only; VerboseLog=1 for all");
 }
 
+// LocalMode: point every ConnectUsingSettings at the local server.
+typedef bool (__fastcall *Fn_ConnectUsingSettings)(void* pThis, void* settings);
+static Fn_ConnectUsingSettings g_pfnOrigConnectUsingSettings = nullptr;
+static void* NewStrMono(const char* s) { return MONO_StringNew(s); }
+static bool SetFieldMono(void* o, const char* f, void* v, bool ref) { return MONO_SetFieldByName((MonoObject*)o, f, v, ref); }
+static bool __fastcall Hooked_ConnectUsingSettings(void* pThis, void* settings)
+{
+    ApplyLocalSettings(settings, &NewStrMono, &SetFieldMono, "[Realtime/Mono]");
+    return g_pfnOrigConnectUsingSettings(pThis, settings);
+}
+
 static bool TryInstall()
 {
     if (!MONO_IsReady()) return false;
@@ -1021,6 +1093,12 @@ static bool TryInstall()
             if (MH_CreateHook(sendOps[i], kSendOpDetours[i], (void**)&g_pfnOrigSendOp[i]) == MH_OK)
                 { MH_EnableHook(sendOps[i]); LOG("[Realtime/Mono] SendOperation[%d] hook @ %p", i, sendOps[i]); }
         }
+    }
+    if (g_PhotonLocalMode) {
+        fn = MONO_FindMethodPtr("Photon.Realtime", "Photon.Realtime", "LoadBalancingClient", "ConnectUsingSettings", 1);
+        if (fn && MH_CreateHook(fn, (void*)&Hooked_ConnectUsingSettings, (void**)&g_pfnOrigConnectUsingSettings) == MH_OK)
+            { MH_EnableHook(fn); LOG("[Realtime/Mono] ConnectUsingSettings hook @ %p (LocalMode)", fn); }
+        else LOG("[Realtime/Mono] LocalMode: ConnectUsingSettings NOT found -- the game will still try Photon Cloud");
     }
     InstallResponseLogging();
     LOG("[Realtime/Mono] module active");
@@ -1235,6 +1313,12 @@ extern "C" __declspec(dllexport) int __cdecl UCO_PluginInit(const UCO_PluginCont
         if (!keep[0]) GetPrivateProfileStringA("Bolt", "KeepGameApp", "", keep, sizeof(keep), ini);
         g_PhotonKeepGameApp = !strcmp(keep, "1") || !_stricmp(keep, "true") ||
                               !_stricmp(keep, "yes") || !_stricmp(keep, "on");
+        char local[8] = {};
+        GetPrivateProfileStringA("Realtime", "LocalMode", "", local, sizeof(local), ini);
+        if (!local[0]) GetPrivateProfileStringA("PUN", "LocalMode", "", local, sizeof(local), ini);
+        g_PhotonLocalMode = !strcmp(local, "1") || !_stricmp(local, "true") ||
+                            !_stricmp(local, "yes") || !_stricmp(local, "on");
+        if (g_PhotonLocalMode) g_PhotonKeepGameApp = true;   // game's own AppIds, auth None
         ModRealtimeIL2CPP::ReadIni(ini);
         ModRealtimeMono::ReadIni(ini);
         ModFusion::ReadIni(ini);
@@ -1248,6 +1332,16 @@ extern "C" __declspec(dllexport) int __cdecl UCO_PluginInit(const UCO_PluginCont
     // Default: real Steam persona (proxied through). Override: [Realtime] Nickname=.
     // (Not with KeepGameApp: those params are for our worker, and the game's app gets None.)
     if (!g_PhotonKeepGameApp) BuildLoginAuthParam(ctx->pSteamFriends, nickOverride);
+
+    if (g_PhotonLocalMode) {
+        UcoPhotonLocal::g_Log = &LocalServerLog;
+        UcoPhotonLocal::g_Verbose = g_PhotonVerbose;
+        g_LocalServer = new UcoPhotonLocal::Server();
+        if (g_LocalServer->Start())
+            LOG("[Universal] LocalMode: local Photon server started (no Photon app needed)");
+        else
+            LOG("[Universal] LocalMode: local Photon server FAILED to start -- see the line above");
+    }
 
     if (MH_Initialize() != MH_OK)
         LOG("[Universal] MH_Initialize non-OK (already inited?)");
@@ -1266,6 +1360,7 @@ extern "C" __declspec(dllexport) void __cdecl UCO_PluginShutdown(void)
     }
     MH_DisableHook(MH_ALL_HOOKS);
     MH_Uninitialize();
+    if (g_LocalServer) { g_LocalServer->Stop(); delete g_LocalServer; g_LocalServer = nullptr; }
     LOG("[Universal] plugin shutdown");
 }
 

@@ -155,6 +155,11 @@ int IL2CPP_GetFieldOffset(Il2CppClass* klass, const char* fieldName);
 // objects. Unlike IL2CPP_DescribeObject it adds no decoration.
 bool IL2CPP_StringToUtf8(Il2CppObject* obj, char* out, size_t outSize);
 
+// Set an instance field of `obj` by name through il2cpp_field_set_value, which applies
+// the GC write barrier (needed under Unity's incremental GC for reference fields).
+// `valuePtr` points at the value: void** for a string, int32_t* for an int, ...
+bool IL2CPP_SetFieldByName(Il2CppObject* obj, const char* fieldName, void* valuePtr);
+
 #ifdef __cplusplus
 }
 #endif
