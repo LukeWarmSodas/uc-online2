@@ -225,17 +225,28 @@
                                                     <TextBlock Text="REQUIRED" Foreground="{StaticResource WarnBrush}" FontSize="10" FontWeight="Bold" />
                                                 </Border>
                                             </Grid>
+                                            <ToggleButton x:Name="PhotonLocalModeCheck" Style="{StaticResource OptionToggle}" Margin="0,0,0,10" IsChecked="True"
+                                                          Content="Local mode &#x2014; no Photon app needed, players connect over Steam (recommended)"
+                                                          ToolTip="[Realtime] LocalMode — each player runs a Photon server inside the game; the host's room is reached over Steam. Covers Photon Realtime/PUN and Voice. Every player needs it on."
+                                                          Click="PhotonLocalMode_Click" />
+                                            <TextBlock x:Name="PhotonLocalModeNote" Visibility="Collapsed" Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10"
+                                                       Text="Local mode doesn't cover Photon Fusion or Bolt yet, so this game uses a Photon app below." />
+                                            <StackPanel x:Name="PhotonCloudPanel" Visibility="Collapsed">
                                             <ToggleButton x:Name="PhotonKeepGameAppCheck" Style="{StaticResource OptionToggle}" Margin="0,0,0,10"
                                                           Content="Use the game's own Photon app &#x2014; anonymous login, no redirect (no AppIds needed)"
                                                           ToolTip="[Realtime]/[Fusion]/[Bolt] KeepGameApp — preserves the game's AppId and uses anonymous auth. For Bolt this is pass-through only, not full Bolt support, and works only if the app accepts anonymous players."
                                                           Click="BackendCheck_Toggled" />
                                             <Grid>
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="160" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                                                <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
                                                 <TextBlock Text="Realtime AppId" VerticalAlignment="Center" Margin="0,4" /><TextBox x:Name="PhotonRealtimeBox" Grid.Column="1" Margin="0,3" TextChanged="BackendField_Changed" />
                                                 <TextBlock Grid.Row="1" Text="Fusion AppId" VerticalAlignment="Center" Margin="0,4" /><TextBox x:Name="PhotonFusionBox" Grid.Row="1" Grid.Column="1" Margin="0,3" TextChanged="BackendField_Changed" />
                                                 <TextBlock Grid.Row="2" Text="Voice AppId" VerticalAlignment="Center" Margin="0,4" /><TextBox x:Name="PhotonVoiceBox" Grid.Row="2" Grid.Column="1" Margin="0,3" TextChanged="BackendField_Changed" />
-                                                <TextBlock Grid.Row="3" Text="Nickname" VerticalAlignment="Center" Margin="0,4" /><TextBox x:Name="PhotonNicknameBox" Grid.Row="3" Grid.Column="1" Margin="0,3" ToolTip="Optional display name (Photon Nickname)" />
+                                            </Grid>
+                                            </StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="160" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                <TextBlock Text="Nickname" VerticalAlignment="Center" Margin="0,4" /><TextBox x:Name="PhotonNicknameBox" Grid.Column="1" Margin="0,3" ToolTip="Optional display name (Photon Nickname)" />
                                             </Grid>
                                             <ToggleButton x:Name="PhotonVerboseCheck" Style="{StaticResource OptionToggle}" Margin="0,10,0,0"
                                                           Content="Verbose Photon logging" ToolTip="[Realtime] VerboseLog — log every Photon response and status change. Failed logins and dropped connections are logged even without it." />

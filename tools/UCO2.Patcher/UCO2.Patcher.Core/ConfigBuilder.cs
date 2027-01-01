@@ -81,7 +81,19 @@ public static partial class ConfigBuilder
         if (options.InstallPhoton)
         {
             bool fusion = game.Backends.HasFlag(BackendKind.PhotonFusion);
-            if (options.PhotonKeepGameApp)
+            if (options.UsesPhotonLocalMode(game))
+            {
+                // The plugin runs its own Photon server and keeps the game's AppIds;
+                // nothing else is needed.
+                output.AppendLine();
+                output.AppendLine("[Realtime]");
+                output.AppendLine("LocalMode=1");
+                if (!string.IsNullOrWhiteSpace(options.PhotonNickname))
+                    output.AppendLine($"Nickname={SingleLine(options.PhotonNickname)}");
+                if (options.PhotonVerboseLog)
+                    output.AppendLine("VerboseLog=1");
+            }
+            else if (options.PhotonKeepGameApp)
             {
                 bool wroteSection = false;
                 void WriteKeepGameSection(string section)

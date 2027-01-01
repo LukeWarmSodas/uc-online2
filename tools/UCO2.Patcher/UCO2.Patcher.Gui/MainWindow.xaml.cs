@@ -248,6 +248,11 @@ public partial class MainWindow : Window
         PhotonVerboseCheck.IsChecked = ini.GetBool("Realtime", "VerboseLog") || ini.GetBool("Fusion", "VerboseLog");
         PhotonKeepGameAppCheck.IsChecked = ini.GetBool("Realtime", "KeepGameApp") || ini.GetBool("Fusion", "KeepGameApp")
             || ini.GetBool("Bolt", "KeepGameApp");
+        // Local mode is the default; a game already patched with a Photon app or
+        // KeepGameApp keeps that, with no prompt.
+        PhotonLocalModeCheck.IsChecked = ini.GetBool("Realtime", "LocalMode")
+            || (PhotonKeepGameAppCheck.IsChecked != true
+                && string.IsNullOrWhiteSpace(PhotonRealtimeBox.Text) && string.IsNullOrWhiteSpace(PhotonFusionBox.Text));
         PlayFabVerboseCheck.IsChecked = ini.GetBool("PlayFab", "VerboseLog");
         CoherenceProjectBox.Text = ini.Get("Coherence", "ProjectId");
         CoherenceLocalServerCheck.IsChecked = ini.GetBool("Coherence", "LaunchReplicationServer");
@@ -336,6 +341,7 @@ public partial class MainWindow : Window
             PhotonNickname = PhotonNicknameBox.Text,
             PhotonVerboseLog = PhotonVerboseCheck.IsChecked == true,
             PhotonKeepGameApp = PhotonKeepGameAppCheck.IsChecked == true,
+            PhotonLocalMode = PhotonLocalModeCheck.IsChecked == true,
             EosVerboseLog = EosVerboseCheck.IsChecked == true,
             LoadDllsEarly = LoadDllsEarlyCheck.IsChecked,
             SdrSafe = SdrSafeCheck.IsChecked,
@@ -411,6 +417,33 @@ public partial class MainWindow : Window
         UpdateBackendPrompts();
     }
 
+    // Photon local mode (own Photon server, players over Steam) is the default. It covers
+    // Realtime/PUN only, so Fusion/Bolt games show the Photon app fields instead.
+    private void PhotonLocalMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (PhotonLocalModeCheck.IsChecked != true
+            && !NativeDialog.Confirm(this, "Use a Photon app instead?",
+                "Local mode needs no Photon account: the host's game runs the room and friends join it over Steam.\n\n"
+                + "Only turn it off if local mode doesn't work for this game. You'll need your own free Photon app ids "
+                + "(with Custom Auth set up) or the game's own app, and every player must use the same setting.\n\nTurn off local mode?"))
+        {
+            PhotonLocalModeCheck.IsChecked = true;
+        }
+        BackendCheck_Toggled(sender, e);
+        UpdateBackendPrompts();
+    }
+
+    private bool PhotonLocalModeInUse() =>
+        PhotonLocalModeCheck.IsChecked == true && (scan is null || PatchOptions.PhotonLocalModeSupported(scan));
+
+    private void RefreshPhotonLocalMode()
+    {
+        bool supported = scan is null || PatchOptions.PhotonLocalModeSupported(scan);
+        PhotonLocalModeCheck.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+        PhotonLocalModeNote.Visibility = supported ? Visibility.Collapsed : Visibility.Visible;
+        PhotonCloudPanel.Visibility = PhotonLocalModeInUse() ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private bool HasOwnEosApp() =>
         new[] { EosProductBox.Text, EosSandboxBox.Text, EosDeploymentBox.Text, EosClientBox.Text, EosSecretBox.Password }
             .Any(v => !string.IsNullOrWhiteSpace(v));
@@ -462,6 +495,7 @@ public partial class MainWindow : Window
             PhotonFusionAppId = PhotonFusionBox.Text,
             PhotonVoiceAppId = PhotonVoiceBox.Text,
             PhotonKeepGameApp = PhotonKeepGameAppCheck.IsChecked == true,
+            PhotonLocalMode = PhotonLocalModeCheck.IsChecked == true,
             InstallEos = EosCheck.IsChecked == true,
             EosProductId = OwnEosValue(EosProductBox.Text),
             EosSandboxId = OwnEosValue(EosSandboxBox.Text),
@@ -482,6 +516,7 @@ public partial class MainWindow : Window
     private void UpdateBackendPrompts()
     {
         if (EosCredsGroup is null || PhotonCredsGroup is null || PlayFabCredsGroup is null) return;
+        RefreshPhotonLocalMode();
         HashSet<string> missing = GetMissingBackendSettings().Select(item => item.Backend).ToHashSet(StringComparer.OrdinalIgnoreCase);
         SetBackendGroupState(EosCredsGroup, EosRequiredBadge, missing.Contains("EOS"));
         SetBackendGroupState(PhotonCredsGroup, PhotonRequiredBadge, missing.Contains("Photon"));
@@ -520,7 +555,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        bool offerPhoton = PhotonCheck.IsChecked == true && PhotonKeepGameAppCheck.IsChecked != true && profiles.Photon is not null
+        bool offerPhoton = PhotonCheck.IsChecked == true && PhotonKeepGameAppCheck.IsChecked != true && !PhotonLocalModeInUse() && profiles.Photon is not null
             && (NeedsSavedValue(PhotonRealtimeBox.Text, profiles.Photon.RealtimeAppId)
                 || NeedsSavedValue(PhotonFusionBox.Text, profiles.Photon.FusionAppId)
                 || NeedsSavedValue(PhotonVoiceBox.Text, profiles.Photon.VoiceAppId));

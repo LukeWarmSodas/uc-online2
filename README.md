@@ -35,6 +35,10 @@ It will:
   game folder, and an ini in the wrong place is silently ignored
 - detect **Photon**, **EOS**, **PlayFab** and **coherence**, copy the matching
   plugin, and prompt for whatever app IDs that backend needs
+- for **Photon Realtime/PUN** games, use **local mode** by default: each player's
+  game runs its own Photon server and friends join the host's room over Steam, so
+  there's no Photon account or app id to set up (`[Realtime] LocalMode=1`; every
+  player needs it on). Photon Fusion and Bolt still need a Photon app for now
 
 Everything third-party stays yours: it never invents a Photon GUID, an Epic app
 or a coherence project.
@@ -582,7 +586,7 @@ on a legitimate copy is in a different pool entirely and will never see your
 lobbies. Both sides need the same setup, and the same game version.
 
 **2. Do your backend IDs match exactly?** For Photon, PlayFab, EOS or coherence,
-everyone must use the **same** app/title/project id. Two valid-but-different ids
+everyone must use the **same** app/title/project id (or, for Photon, all be on local mode). Two valid-but-different ids
 fail silently: everything initialises, nobody finds anybody.
 
 **3. Check the log for the real error.** `%TEMP%/uc_online2.log` will show whether

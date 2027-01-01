@@ -8,7 +8,9 @@ public static class BackendSettingsValidator
     {
         var missing = new List<MissingBackendSettings>();
         bool hasBolt = game.Backends.HasFlag(BackendKind.PhotonBolt);
-        if (options.InstallPhoton && hasBolt && !options.PhotonKeepGameApp)
+        // LocalMode runs its own Photon server: no AppIds at all.
+        if (options.UsesPhotonLocalMode(game)) { }
+        else if (options.InstallPhoton && hasBolt && !options.PhotonKeepGameApp)
         {
             missing.Add(new MissingBackendSettings("Photon", ["Enable KeepGameApp; Bolt AppId replacement is unsupported"]));
         }

@@ -147,6 +147,15 @@ public sealed class PatchOptions
     // [Realtime]/[Fusion] KeepGameApp -- stay on the game's own Photon app, anonymous auth
     // (None), no AppIds needed. Only works if that app accepts anonymous clients.
     public bool PhotonKeepGameApp { get; set; }
+    // [Realtime] LocalMode -- no Photon app at all: each player runs a Photon server inside
+    // the game and players reach each other over Steam. Covers Realtime/PUN (incl. Voice);
+    // not Fusion or Bolt yet (see PhotonLocalModeSupported). Wins over AppIds/KeepGameApp.
+    public bool PhotonLocalMode { get; set; }
+
+    public static bool PhotonLocalModeSupported(GameScanResult game) =>
+        !game.Backends.HasFlag(BackendKind.PhotonFusion) && !game.Backends.HasFlag(BackendKind.PhotonBolt);
+    public bool UsesPhotonLocalMode(GameScanResult game) =>
+        InstallPhoton && PhotonLocalMode && PhotonLocalModeSupported(game);
     public string EosProductId { get; set; } = "";
     public string EosSandboxId { get; set; } = "";
     public string EosDeploymentId { get; set; } = "";

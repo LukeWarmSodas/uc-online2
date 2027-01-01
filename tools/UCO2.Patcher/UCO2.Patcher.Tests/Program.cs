@@ -35,6 +35,7 @@ internal static class Program
             TestEosNoPresenceConfig(root);
             TestEosAnonymousAccountConfig(root);
             TestPhotonKeepGameAppConfig(root);
+            TestPhotonLocalModeConfig(root);
             TestPhotonVerboseConfig(root);
             TestBoltDetection(root);
             TestAdvancedAndProxyConfig(root);
@@ -435,6 +436,33 @@ internal static class Program
         keep.PhotonKeepGameApp = false;
         True(BackendSettingsValidator.FindMissing(game, keep).Any(m => m.Backend == "Photon"),
             "Without KeepGameApp the Realtime AppId is still required");
+        passed++;
+    }
+
+    // [Realtime] LocalMode: own Photon server, no AppIds; Fusion/Bolt games fall back.
+    private static void TestPhotonLocalModeConfig(string root)
+    {
+        GameScanResult game = FakeGame(root);
+        var local = new PatchOptions
+        {
+            OriginalAppId = 123, InstallOverlayProxy = false, InstallPhoton = true,
+            PhotonLocalMode = true, PhotonRealtimeAppId = "rt", PhotonKeepGameApp = true,
+        };
+        string cfg = ConfigBuilder.Build(game, local);
+        True(cfg.Contains("[Realtime]") && cfg.Contains("LocalMode=1"), "LocalMode written under [Realtime]");
+        True(!cfg.Contains("PhotonAppIdRealtime") && !cfg.Contains("ForcedAuthType") && !cfg.Contains("KeepGameApp"),
+            "LocalMode writes no AppId, auth or KeepGameApp");
+        local.PhotonRealtimeAppId = ""; local.PhotonKeepGameApp = false;
+        True(!BackendSettingsValidator.FindMissing(game, local).Any(m => m.Backend == "Photon"), "LocalMode requires no AppIds");
+
+        var fusion = new GameScanResult
+        {
+            GameDirectory = game.GameDirectory, Engine = game.Engine, Architecture = game.Architecture,
+            SteamApiPath = game.SteamApiPath, ExecutablePath = game.ExecutablePath,
+            ConfigDirectory = game.ConfigDirectory, Backends = BackendKind.PhotonFusion
+        };
+        True(!ConfigBuilder.Build(fusion, local).Contains("LocalMode"), "Fusion game does not get LocalMode");
+        True(BackendSettingsValidator.FindMissing(fusion, local).Any(m => m.Backend == "Photon"), "Fusion still needs its AppId");
         passed++;
     }
 
