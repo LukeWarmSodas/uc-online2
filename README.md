@@ -5,12 +5,15 @@ Custom modified Steam API .dll for Steam games to spoof your game as Spacewar. D
 > **Does your game work?** Check the **[compatibility list →](https://uco2list.iforgor.cc)**
 > — what's confirmed, on which backend (Steam / EOS / Photon / coherence / …), and
 > how each build is fixed. It's community-maintained and grows as games are tested.
+>
+> **Game uses EOS, Photon, PlayFab or coherence?** Each plugin has its own setup guide —
+> see **[plugin guides →](#plugin-guides)**.
 
 **Contents**
 
 - [Quick start](#quick-start) · [Manual install](#manual-install)
 - [Configuration](#configuration) — [settings reference](#settings-reference), [DLC](#dlc), [Steam Workshop](#steam-workshop), [ticket emulation](#ticket-emulation), [old-SDK games](#old-sdk-games-client), [SDR](#steam-datagram-relay-sdr), [overlay](#overlay), [SteamStub](#steamstub)
-- [Plugins](#plugins) — [loader](#plugin-loader), [ABI](#plugin-abi-v1), [coherence shortcut](#coherence-games-the-easy-route)
+- [Plugins](#plugins) — **[plugin guides](#plugin-guides)**, [loader](#plugin-loader), [ABI](#plugin-abi-v1), [coherence shortcut](#coherence-games-the-easy-route)
 - [Troubleshooting](#troubleshooting) — [won't launch](#the-game-wont-launch-or-acts-like-steam-isnt-running), [multiplayer won't connect](#multiplayer-wont-connect), [what this cannot fix](#what-this-cannot-fix)
 - [Building](#building) · [Forking](#forking--modifications) · [Known issues](#known-issues)
 
@@ -482,6 +485,32 @@ I'll remove it or work something out.
 
 ## Plugins
 
+### Plugin guides
+
+UCOnline2 itself handles Steam. A game whose multiplayer *also* runs on another
+online service needs the matching plugin, and each one has its own guide. For
+EOS, Photon, PlayFab and coherence the patcher detects the service and installs
+the plugin for you; the guides explain the settings, what the log lines mean,
+and what to do when it doesn't connect.
+
+| Your game uses | Plugin | Guide |
+|---|---|---|
+| **Epic Online Services (EOS)** | `EOS_custom` | [plugins/EOS_custom](plugins/EOS_custom/README.md) — built-in Epic app, nothing to set up for most games |
+| **Photon** (PUN / Realtime, Voice, Fusion) | `photon_universal` | [plugins/photon_universal](plugins/photon_universal/README.md) — local mode needs no Photon account for PUN/Realtime games |
+| **PlayFab** | `playfab_universal` | [plugins/playfab_universal](plugins/playfab_universal/README.md) |
+| **coherence** | `coherence_universal` | [plugins/coherence_universal](plugins/coherence_universal/README.md) — or the [shared project shortcut](#coherence-games-the-easy-route) |
+| **Unity Gaming Services sign-in** | `unity_auth_bypass` | [plugins/unity_auth_bypass](plugins/unity_auth_bypass/README.md) |
+
+Game-specific and support plugins:
+
+| Plugin | What it's for | Guide |
+|---|---|---|
+| `steam_overlay` | The early loader (`version.dll` / `winmm.dll`) the patcher deploys; Steam overlay + early plugin loading | [plugins/steam_overlay](plugins/steam_overlay/README.md) |
+| `raft_mp` | Raft 1.1.01's PlayFab crossplay (Raft works bare with crossplay off) | [plugins/raft_mp](plugins/raft_mp/README.md) |
+| `r5` | Windrose: joining dedicated servers | [plugins/r5](plugins/r5/README.md) |
+
+Pure Steam multiplayer games usually need **no plugin** — try the game bare first.
+
 ### Plugin loader
 
 If `PluginsFolder` is set, all `.dll` files in that folder load at startup in
@@ -504,6 +533,7 @@ __declspec(dllexport) void UCO_PluginShutdown(void);
 ```
 
 - `UCO_PluginInit` is called once after `SteamAPI_Init` succeeds. The context exposes the resolved `ISteam*` interfaces, the configured AppId / ogAppId, a logger, and a callback-patcher registration function. Return 0 for success.
+- Newer fields are appended to the end of the context, so check `UCO_CTX_HAS(ctx, field)` before using one. v1.20.31 added `RegisterCallbackFilter`, which lets a plugin keep a Steam callback from reaching the game.
 - `UCO_PluginShutdown` is called on detach (in reverse load order). Use it to disable MinHook hooks and clean up.
 
 **What lives in core vs in a plugin.** Core (`steam_api64.dll`) only ships generic

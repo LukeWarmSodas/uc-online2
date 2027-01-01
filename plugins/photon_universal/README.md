@@ -6,10 +6,18 @@ This is the consolidated "mega" plugin. It replaces the old per-flavor plugins (
 
 It covers:
 
-- **Photon Realtime / PUN** — IL2CPP *and* Mono scripting backends
-- **Photon Fusion 2** — IL2CPP
-- **Photon Voice** — paired with a Realtime/PUN connection
+- **Photon Realtime / PUN** — IL2CPP *and* Mono scripting backends, with **local mode** (no Photon app at all, the default since v1.20.31) or your own Photon app
+- **Photon Fusion 2** — IL2CPP, own Photon app only
+- **Photon Voice** — paired with a Realtime/PUN connection (served by local mode too)
 - **Photon Bolt (legacy)** — KeepGameApp pass-through only; no Bolt-specific hooks or AppId replacement
+
+It runs in one of three modes, picked in `union-crax.ini`:
+
+| Mode | ini | Photon account needed | Covers |
+|---|---|---|---|
+| **Local mode** (default) | `[Realtime] LocalMode=1` | No | Realtime/PUN + Voice |
+| **Your own Photon app** | `PhotonAppIdRealtime=` / `PhotonAppIdFusion=` + Custom Auth | Yes (free) | Realtime/PUN, Voice, Fusion |
+| **Game's own app** | `KeepGameApp=1` | No | Only if that app allows anonymous players |
 
 At init the plugin detects the Unity backend (Mono vs IL2CPP) by which runtime DLL is loaded and the Photon flavor (Realtime/PUN vs Fusion) by metadata/assembly scan. Modules that don't apply are simply never installed.
 
@@ -24,11 +32,42 @@ At init the plugin detects the Unity backend (Mono vs IL2CPP) by which runtime D
 
 | Game | Steam AppId | Backend / flavor | Notes |
 |---|---|---|---|
-| **R.E.P.O.** | 3241660 | Mono · Realtime/PUN + Voice | Needs **two** Photon apps (one Realtime + one Voice). Voice slot is mandatory — Photon's NameServer rejects the connection if the Voice AppId still holds the dev's GUID. |
-| **PEAK** | 3527290 | Mono · Realtime/PUN + Voice | Same shape as R.E.P.O. — PUN + proximity-chat Voice, so both a Realtime and a Voice app are required. Steam-friends-invite co-op. |
+| **R.E.P.O.** | 3241660 | Mono · Realtime/PUN + Voice | **Local mode** confirmed two-player (v1.20.31): Steam invite, friends-list join, voice, host leaving. With your own apps it needs **two** (one Realtime + one Voice); the Voice slot is mandatory — Photon's NameServer rejects the connection if the Voice AppId still holds the dev's GUID. |
+| **PEAK** | 3527290 | Mono · Realtime/PUN + Voice | Same shape as R.E.P.O. — PUN + proximity-chat Voice. Confirmed with own Realtime + Voice apps; local mode not tested yet. Steam-friends-invite co-op. |
 | **Outbound** | 2681030 | IL2CPP · Fusion 2 | First Fusion target; works asset-patch-free at runtime. |
 
-## How multiplayer auth is bypassed
+## Local mode (default for Realtime/PUN)
+
+```ini
+[Realtime]
+LocalMode=1
+```
+
+No Photon account, no AppIds, no Custom Auth. **Every player needs it on** — a local-mode player and a Photon-Cloud player can't see each other.
+
+How it works:
+
+- The plugin runs a small Photon server **inside the game**, on `127.0.0.1` (NameServer 5058, Master 5055, Game 5056, plus the alternative ports some games use), and points the game's `ConnectUsingSettings` at it. The game keeps its own AppIds and connects with auth `None`; the local server accepts anyone.
+- **A room lives on the machine of the player who created it.** When a friend joins — by Steam invite or the friends list — their local server finds the host through the game's Steam lobby and relays their game connection to the host's server over **Steam networking** (`ISteamNetworkingMessages`). Steam handles NAT and relays, so nobody opens ports.
+- **Room lists and random matchmaking** across machines: each player also sits in a hidden (Invisible-type) Steam lobby that lists the rooms they host. Rooms the game keeps out of lists are published only as a hash of their name. The game never sees this lobby — the plugin hides its callbacks through the host's `RegisterCallbackFilter`, so it needs **UCOnline2 v1.20.31+** (on an older host, room lists only show rooms of players in your Steam lobby).
+- **Host leaving:** the host keeps every relaying player's server up to date with a copy of the room (properties, players, cached events). When the host quits or times out (20 s), the player who becomes master takes the room over on their machine and the rest reconnect to them. The game just sees the host leave and the master switch, as on real Photon.
+- **Voice** rooms are served by the same server — no Voice app needed.
+
+Status: confirmed two-player in R.E.P.O. (invite, friends-list join, voice, host leaving). Host leaving with 3+ players and public room lists across machines are tested locally only. Not for Fusion or Bolt yet.
+
+Log lines to look for (`%TEMP%\uc_online2.log`):
+
+- `[Universal] LocalMode: local Photon server started (no Photon app needed)`
+- `[PhotonLocal] listening on 127.0.0.1 -- NameServer …` and `Steam transport ready (you are …)`
+- `[PhotonLocal] room directory ready (hidden Steam lobby …)` — the room directory is up
+- `[PhotonLocal] published N room(s) to the room directory and your Steam lobby` — on the host
+- `[PhotonLocal] room "…" is hosted by … -- relaying this player's game connection there` — on a joiner
+- `room "…" lost its host (…) -- this player hosts it now` / `-- moving to …` — host migration
+- `LocalMode: Steam asks the game to join lobby …` — Steam delivered a friends-list/invite join
+
+The wire protocol the local server speaks is written up in [`LOCALMODE_PROTOCOL.md`](LOCALMODE_PROTOCOL.md).
+
+## Own Photon app: how multiplayer auth is bypassed
 
 Photon-backed games normally authenticate with a Steam ticket validated against the *developer's* publisher key — which you don't have. The fix has two parts:
 
@@ -39,9 +78,9 @@ Both Photon's master/NameServer then accept the client without a real publisher 
 
 ## Setup
 
-Setup is asset-patch-free — the plugin reads everything from `union-crax.ini` and rewrites AppIds on the wire at runtime, so you never modify the game's `resources.assets`.
+This is the setup for the **own Photon app** mode (Fusion games, or a Realtime game where local mode doesn't work). For local mode, the ini line above is all there is. Setup is asset-patch-free — the plugin reads everything from `union-crax.ini` and rewrites AppIds on the wire at runtime, so you never modify the game's `resources.assets`.
 
-> **Shortcut:** **`UCO2.Patcher.exe`** (the release GUI) automates the DLL + ini steps — point it at a game folder and it detects whether the game uses Photon (Realtime/PUN or Fusion, Mono or IL2CPP, and whether it ships Voice), prompts for the real Steam AppId and your Photon GUID(s), writes `union-crax.ini` with the right section, and copies `photon_universal.dll` into `<game>\plugins\`. Non-Photon games are detected and skipped. (The repo-root `patch.bat` CLI does the same from source.) You still create the Photon app(s) and point their Custom Auth at `https://photon.lukewarmsodas.workers.dev` (steps 1–2 below), and drop in UCOnline2's `steam_api64.dll` yourself.
+> **Shortcut:** **`UCO2.Patcher.exe`** (the release GUI) automates the DLL + ini steps — point it at a game folder and it detects whether the game uses Photon (Realtime/PUN or Fusion, Mono or IL2CPP, and whether it ships Voice). For Realtime/PUN it picks **local mode** by default (turning it off asks first); otherwise it prompts for the real Steam AppId and your Photon GUID(s), writes `union-crax.ini` with the right section, and copies `photon_universal.dll` into `<game>\plugins\`. Non-Photon games are detected and skipped. (The repo-root `patch.bat` CLI does the same from source.) You still create the Photon app(s) and point their Custom Auth at `https://photon.lukewarmsodas.workers.dev` (steps 1–2 below), and drop in UCOnline2's `steam_api64.dll` yourself.
 
 ### 1. Create your Photon app(s)
 
@@ -113,7 +152,10 @@ ogAppId=<the game's real Steam AppId>
 PluginsFolder=plugins
 GetStubbedLol=false
 
-; --- Fill this for Realtime / PUN games ---
+; --- Realtime / PUN games: either local mode (no app) ---
+[Realtime]
+LocalMode=1
+; --- ...or your own app(s) ---
 [Realtime]
 PhotonAppIdRealtime=<your Realtime-type app's GUID>
 PhotonAppIdVoice=<your Voice-type app's GUID>   ; optional, voice-chat games only
@@ -125,6 +167,7 @@ PhotonAppIdFusion=<your Fusion-type app's GUID>
 ForcedAuthType=0
 ```
 
+- `LocalMode=1` — local mode (see above). Wins over the AppIds and `KeepGameApp`.
 - `PhotonAppIdRealtime` — your Realtime app's GUID. Applied to the Realtime peer in `OpAuthenticate` and the `SendOperation` params dict.
 - `PhotonAppIdVoice` — optional. The plugin classifies peer instances at runtime (first peer = Realtime, second distinct peer = Voice) and routes the Voice peer's `params[224]` to this GUID. Required for any PUN game that ships `PhotonVoice` (like R.E.P.O.).
 - `PhotonAppIdFusion` — your Fusion app's GUID.
@@ -200,9 +243,9 @@ Games like R.E.P.O. open **two** Photon connections — one Realtime, one Voice 
 
 The plugin auto-detects, so the practical question is just *which Photon middleware* the game uses:
 
-- **`Fusion.Realtime.dll` present anywhere under `<Game>_Data\`** → Fusion 2. Fill `[Fusion]`.
-- **`PhotonUnityNetworking.dll` + `PhotonRealtime.dll` in `<Game>_Data\Managed\`** → Mono PUN. Fill `[Realtime]`. (If `PhotonVoice.PUN.dll` is also there, create a Voice app.)
-- **No `Managed\` folder, C# in `GameAssembly.dll`** → IL2CPP. Scan `<Game>_Data\il2cpp_data\Metadata\global-metadata.dat`: `PhotonNetwork` + `LoadBalancingClient` present (and no `NetworkRunner`) = PUN → fill `[Realtime]`; `NetworkRunner` present = Fusion → fill `[Fusion]`.
+- **`Fusion.Realtime.dll` present anywhere under `<Game>_Data\`** → Fusion 2. Fill `[Fusion]` with your own app.
+- **`PhotonUnityNetworking.dll` + `PhotonRealtime.dll` in `<Game>_Data\Managed\`** → Mono PUN. Try `[Realtime] LocalMode=1` first; fall back to your own apps (plus a Voice app if `PhotonVoice.PUN.dll` is there).
+- **No `Managed\` folder, C# in `GameAssembly.dll`** → IL2CPP. Scan `<Game>_Data\il2cpp_data\Metadata\global-metadata.dat`: `PhotonNetwork` + `LoadBalancingClient` present (and no `NetworkRunner`) = PUN → `[Realtime]` as above (local mode has the IL2CPP hook but is only confirmed on Mono so far); `NetworkRunner` present = Fusion → fill `[Fusion]`.
 
 If the game is pure Steam P2P with no Photon at all, you don't need this plugin — test bare first.
 
@@ -218,10 +261,13 @@ Output: `plugins\photon_universal\relbuild\x64\photon_universal.dll`. MinHook is
 ## What the plugin does at runtime (per module)
 
 - **Realtime/PUN (IL2CPP & Mono):** hooks `LoadBalancingPeer.OpAuthenticate` / `OpAuthenticateOnce` (rewrite `appId`, force `authType=0`), every 3-arg `PhotonPeer.SendOperation` overload (Dictionary and ParameterDictionary; rewrite `params[224]` ApplicationId + `params[217]` auth type for ops 220/226/230/231), and `AuthenticationValues.set_AuthType`. A per-peer classifier routes the first peer to the Realtime AppId and the second distinct peer to the Voice AppId.
+- **Local mode (IL2CPP & Mono):** hooks `ConnectUsingSettings` and points the game's `AppSettings` at `127.0.0.1:5058` (UDP, no region fixed, so the game's region picker still works). Starts the in-process server (`photon_local_server.h`: ENet-style reliable UDP, DH key exchange + AES, Protocol16/18, the NameServer/Master/Game operations the Realtime SDK uses) and the Steam transport (`photon_steam_transport.h`: finds room hosts through lobby data, relays over `ISteamNetworkingMessages`, keeps the room directory lobby).
 - **Fusion 2:** hooks `PhotonAppSettings.get_Global` (rewrite `AppIdFusion`), `AuthenticationValues.set_AuthType`, and `LoadBalancingPeer.OpAuthenticate`/`OpAuthenticateOnce` (force `authType` at offset 0x10 on the wire).
+
 ## Limitations
 
-- Players must share the same Photon AppId(s).
+- Local mode: every player must have it on; Realtime/PUN only (no Fusion/Bolt yet); the room directory returns at most 50 hosts; games that put their own Steam lobby searches in flight at the same moment could in theory mix filters with ours.
+- Own-app mode: players must share the same Photon AppId(s).
 - The Cloudflare Worker accepts every auth request — don't reuse that Photon app for anything real.
-- Photon free tier caps CCU (~20) — fine for friend groups, not public servers.
+- Photon free tier caps CCU (~20) — fine for friend groups, not public servers. Local mode has no CCU cap.
 - Anti-cheat blocks this — don't try it on EAC/BattlEye titles.
