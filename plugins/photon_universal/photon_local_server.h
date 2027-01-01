@@ -436,6 +436,29 @@ static const char* RoleName(Role r) { return r == Role::NameServer ? "NameServer
 // ---------------------------------------------------------------------------------------
 // ENet-style peer.
 // ---------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------
+// Transport to the other players' servers (Steam networking in the plugin, an in-process
+// loopback in tests). Players are addressed by a 64-bit id (their SteamID). Every call is
+// made from the server thread.
+//
+// A room lives on ONE server: the one whose player created it. Another player's server
+// relays that player's game connection to it -- see Server::StartRelay.
+// ---------------------------------------------------------------------------------------
+struct ITransport {
+    virtual ~ITransport() {}
+    virtual uint64_t Self() = 0;
+    virtual void Send(uint64_t to, const std::vector<uint8_t>& frame, bool reliable) = 0;
+    virtual bool Receive(uint64_t& from, std::vector<uint8_t>& frame) = 0;
+    // Who hosts room `room` of Photon app `app`? 0 = not known.
+    virtual uint64_t FindRoomHost(const std::string& app, const std::string& room) = 0;
+    // The rooms this server hosts, as (app, room name), for the transport to advertise.
+    virtual void RoomsChanged(const std::vector<std::pair<std::string, std::string>>& rooms) = 0;
+    virtual void Pump() {}
+};
+
+// Frames on the transport: [type u8][link u32 LE][payload]
+enum : uint8_t { FrOpen = 1, FrMsg = 2, FrClose = 3, FrPing = 4 };
+
 struct SentReliable { uint8_t channel; int seq; Bytes cmd; ULONGLONG lastSent; int tries; };
 struct Fragment { int total = 0, count = 0, received = 0; Bytes data; std::set<int> got; };
 struct Room;
@@ -463,6 +486,13 @@ struct Peer {
     int actorNr = 0;
     std::set<uint8_t> groups;
     bool gone = false;
+    // Host side: a player on another machine, reached through the transport.
+    bool isVirtual = false;
+    uint64_t remote = 0;
+    uint32_t link = 0;
+    // Guest side: this game connection is forwarded to the room's host.
+    uint64_t relayHost = 0;
+    uint32_t relayLink = 0;
 };
 
 struct Actor { int nr; Peer* peer; P18::Table props; std::string userId; };
@@ -498,12 +528,16 @@ public:
     // Two port sets: Photon's defaults (5058/5055/5056) and its "alternative UDP ports"
     // (27000/27001/27002), which a game can force through ServerPortOverrides -- R.E.P.O.
     // does. Socket i plays role i % 3, so either set reaches the right role.
-    bool Start(uint16_t nsPort = 5058, uint16_t masterPort = 5055, uint16_t gamePort = 5056)
+    void SetTransport(ITransport* t) { m_tx = t; }
+    void SetTag(const char* tag) { m_tag = tag ? tag : ""; }
+
+    bool Start(uint16_t nsPort = 5058, uint16_t masterPort = 5055, uint16_t gamePort = 5056, bool alternativePorts = true)
     {
         WSADATA wsa; WSAStartup(MAKEWORD(2, 2), &wsa);
         m_ports[0] = nsPort; m_ports[1] = masterPort; m_ports[2] = gamePort;
         m_ports[3] = 27000; m_ports[4] = 27001; m_ports[5] = 27002;
         for (int i = 0; i < kSocks; i++) {
+            if (i >= 3 && !alternativePorts) { m_socks[i] = INVALID_SOCKET; continue; }
             m_socks[i] = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
             if (m_socks[i] == INVALID_SOCKET) { Logf("[PhotonLocal] socket() failed: %d", WSAGetLastError()); return false; }
             // Without this an ICMP "port unreachable" from a vanished client makes recvfrom fail.
@@ -546,6 +580,12 @@ private:
     std::map<uint64_t, std::unique_ptr<Peer>> m_peers;   // (socket index << 32) | key
     std::map<std::string, std::unique_ptr<Room>> m_rooms;
     int16_t m_nextPeerId = 1;
+    ITransport* m_tx = nullptr;
+    std::string m_tag;
+    uint32_t m_nextLink = 1;
+    std::map<std::pair<uint64_t, uint32_t>, std::unique_ptr<Peer>> m_virtual;   // host side
+    std::map<uint32_t, Peer*> m_relays;                                          // guest side
+    std::map<uint64_t, ULONGLONG> m_lastHeard, m_lastPinged;
     int m_nextUser = 1;
     ULONGLONG m_start = GetTickCount64();
 
@@ -720,6 +760,14 @@ private:
     // Wrap a Photon message (F3 ...) into reliable or unreliable commands, fragmenting if large.
     void SendMessage(Peer* p, const Bytes& msg, uint8_t channel, bool reliable)
     {
+        if (p->isVirtual) {
+            if (!m_tx || p->gone) return;
+            Bytes f = Frame(FrMsg, p->link);
+            f.push_back(reliable ? 1 : 0); f.push_back(channel);
+            f.insert(f.end(), msg.begin(), msg.end());
+            m_tx->Send(p->remote, f, reliable);
+            return;
+        }
         const int maxBody = p->mtu - 12 - 36;
         if ((int)msg.size() <= maxBody) {
             Bytes c;
@@ -770,6 +818,7 @@ private:
 
     void Tick()
     {
+        PollTransport();
         ULONGLONG now = GetTickCount64();
         std::vector<Peer*> dead;
         for (auto& kv : m_peers) {
@@ -792,6 +841,20 @@ private:
         if (p->gone) return;
         p->gone = true;
         if (p->role == Role::Game && !p->roomName.empty()) LeaveRoom(p, why);
+        if (p->relayHost) {
+            if (m_tx) m_tx->Send(p->relayHost, Frame(FrClose, p->relayLink), true);
+            m_relays.erase(p->relayLink);
+            p->relayHost = 0;
+        }
+        if (p->isVirtual) {
+            auto it = m_virtual.find({ p->remote, p->link });
+            if (it != m_virtual.end()) {
+                m_graveyard.push_back(std::move(it->second));
+                m_virtual.erase(it);
+                if (m_graveyard.size() > 64) m_graveyard.erase(m_graveyard.begin());
+            }
+            return;
+        }
         uint64_t key = 0; bool found = false;
         for (auto& kv : m_peers) if (kv.second.get() == p) { key = kv.first; found = true; break; }
         if (found) {
@@ -826,6 +889,9 @@ private:
             if (!Crypto::Aes(false, p->aesKey, body.data(), body.size(), plain)) { Logf("[PhotonLocal] decrypt failed -- dropped"); return; }
             body.swap(plain);
         }
+        // Relayed connection: everything but the key exchange goes to the room's host, in the
+        // clear (the host has no key for this client; the transport is already encrypted).
+        if (p->relayHost && type != 6) { Forward(p, type, body, channel, reliable); return; }
         P18::Reader r(body.data(), body.size());
         uint8_t op = r.u8();
         P18::Params params;
@@ -855,6 +921,18 @@ private:
             return;
         }
         if (type != 2) return;                                   // only operations from here
+        // Joining a room this server doesn't have: find its host and relay from here on.
+        if (p->role == Role::Game && m_tx && (op == OpJoinGame || op == OpCreateGame)) {
+            std::string name = ParamString(params, PmRoomName);
+            if (!name.empty() && !FindRoom(p, name)) {
+                uint64_t host = m_tx->FindRoomHost(p->appId, name);
+                if (host && host != m_tx->Self()) {
+                    StartRelay(p, host, name);
+                    Forward(p, type, body, channel, reliable);
+                    return;
+                }
+            }
+        }
         PLV("[PhotonLocal] %s: peer %d op %u (%zu params%s)", RoleName(p->role), p->peerId, op, params.size(), enc ? ", encrypted" : "");
         switch (p->role) {
         case Role::NameServer: OnNameServerOp(p, op, params); break;
@@ -982,7 +1060,8 @@ private:
             std::string name = ParamString(ps, PmRoomName);
             int joinMode = (int)ParamInt(ps, PmJoinMode, 0);    // 1 = create if not exists
             Room* room = FindRoom(p, name);
-            if (!room && joinMode != 1) { SendResponse(p, 3, op, kErrGameDoesNotExist, P18::Params(), 0, true, "Game does not exist"); break; }
+            bool remote = !room && m_tx && !name.empty() && m_tx->FindRoomHost(p->appId, name) != 0;
+            if (!room && !remote && joinMode != 1) { SendResponse(p, 3, op, kErrGameDoesNotExist, P18::Params(), 0, true, "Game does not exist"); break; }
             if (room && !room->IsOpen()) { SendResponse(p, 3, op, kErrGameClosed, P18::Params(), 0, true, "Game closed"); break; }
             P18::Params out; out[PmRoomName] = P18::VString(name); out[PmAddress] = P18::VString(Address(Role::Game));
             SendResponse(p, 3, op, 0, out);
@@ -1099,7 +1178,8 @@ private:
             if (fl != ps.end()) { int64_t f = 0; if (P18::AsInt(fl->second, f)) { nr->hasFlags = true; nr->flags = (int)f; } }
             room = nr.get();
             m_rooms[RoomKey(p->appId, name)] = std::move(nr);
-            Logf("[PhotonLocal] room \"%s\" created (max %d players)", name.c_str(), room->MaxPlayers());
+            Logf("[PhotonLocal]%s room \"%s\" created (max %d players)", m_tag.c_str(), name.c_str(), room->MaxPlayers());
+            Advertise();
         } else {
             if (!room->IsOpen()) { SendResponse(p, 3, op, kErrGameClosed, P18::Params(), 0, true, "Game closed"); return; }
             int max = room->MaxPlayers();
@@ -1215,6 +1295,143 @@ private:
         for (auto& kv : room->actors) { SendEvent(kv.second.peer, EvPropertiesChanged, ev); Flush(kv.second.peer); }
     }
 
+    // --- Transport (players on other machines) -------------------------------------------
+    static Bytes Frame(uint8_t type, uint32_t link)
+    {
+        Bytes f; f.push_back(type);
+        for (int i = 0; i < 4; i++) f.push_back((uint8_t)(link >> (8 * i)));
+        return f;
+    }
+    static void PutStr16(Bytes& b, const std::string& s)
+    {
+        size_t n = std::min<size_t>(s.size(), 0xFFFF);
+        b.push_back((uint8_t)n); b.push_back((uint8_t)(n >> 8));
+        b.insert(b.end(), s.begin(), s.begin() + n);
+    }
+    static bool GetStr16(const Bytes& b, size_t& pos, std::string& out)
+    {
+        if (pos + 2 > b.size()) return false;
+        size_t n = b[pos] | (b[pos + 1] << 8); pos += 2;
+        if (pos + n > b.size()) return false;
+        out.assign((const char*)b.data() + pos, n); pos += n;
+        return true;
+    }
+
+    void Advertise()
+    {
+        if (!m_tx) return;
+        std::vector<std::pair<std::string, std::string>> rooms;
+        for (auto& kv : m_rooms) rooms.push_back({ kv.second->app, kv.second->name });
+        m_tx->RoomsChanged(rooms);
+    }
+
+    void StartRelay(Peer* p, uint64_t host, const std::string& room)
+    {
+        p->relayHost = host;
+        p->relayLink = m_nextLink++;
+        m_relays[p->relayLink] = p;
+        m_lastHeard[host] = GetTickCount64();
+        Bytes f = Frame(FrOpen, p->relayLink);
+        PutStr16(f, p->appId); PutStr16(f, p->userId); PutStr16(f, p->nickName);
+        m_tx->Send(host, f, true);
+        Logf("[PhotonLocal]%s room \"%s\" is hosted by %llu -- relaying this player's game connection there",
+             m_tag.c_str(), room.c_str(), (unsigned long long)host);
+    }
+
+    void Forward(Peer* p, uint8_t type, const Bytes& body, uint8_t channel, bool reliable)
+    {
+        Bytes f = Frame(FrMsg, p->relayLink);
+        f.push_back(reliable ? 1 : 0); f.push_back(channel);
+        f.push_back(0xF3); f.push_back(type);
+        f.insert(f.end(), body.begin(), body.end());
+        m_tx->Send(p->relayHost, f, reliable);
+    }
+
+    // Tell a local game client its connection is over (ENet DISCONNECT), then forget it.
+    void DisconnectLocal(Peer* p, const char* why)
+    {
+        Bytes c; c.push_back(4); c.push_back(0xFF); c.push_back(0); c.push_back(4);
+        Put32(c, 12); Put32(c, 0);
+        p->outQueue.push_back(c);
+        Flush(p);
+        DropPeer(p, why);
+    }
+
+    void DropRemote(uint64_t id, const char* why)
+    {
+        std::vector<Peer*> victims;
+        for (auto& kv : m_virtual) if (kv.first.first == id) victims.push_back(kv.second.get());
+        for (auto& kv : m_relays) if (kv.second->relayHost == id) victims.push_back(kv.second);
+        for (Peer* v : victims) {
+            if (v->isVirtual) DropPeer(v, why);
+            else { v->relayHost = 0; m_relays.erase(v->relayLink); DisconnectLocal(v, why); }
+        }
+        m_lastHeard.erase(id); m_lastPinged.erase(id);
+        if (!victims.empty()) Logf("[PhotonLocal]%s lost contact with %llu (%s)", m_tag.c_str(), (unsigned long long)id, why);
+    }
+
+    void PollTransport()
+    {
+        if (!m_tx) return;
+        m_tx->Pump();
+        ULONGLONG now = GetTickCount64();
+        uint64_t from; Bytes f;
+        for (int budget = 0; budget < 512 && m_tx->Receive(from, f); budget++) {
+            if (f.size() < 5) continue;
+            m_lastHeard[from] = now;
+            uint8_t type = f[0];
+            uint32_t link = f[1] | (f[2] << 8) | (f[3] << 16) | ((uint32_t)f[4] << 24);
+            switch (type) {
+            case FrOpen: {
+                size_t pos = 5; std::string app, uid, nick;
+                if (!GetStr16(f, pos, app) || !GetStr16(f, pos, uid) || !GetStr16(f, pos, nick)) break;
+                auto key = std::make_pair(from, link);
+                auto old = m_virtual.find(key);
+                if (old != m_virtual.end()) DropPeer(old->second.get(), "reopened");
+                auto vp = std::make_unique<Peer>();
+                vp->role = Role::Game; vp->isVirtual = true; vp->remote = from; vp->link = link;
+                vp->sock = INVALID_SOCKET; vp->appId = app; vp->userId = uid; vp->nickName = nick;
+                vp->lastRecv = now;
+                Logf("[PhotonLocal]%s remote player %s (%llu) connected", m_tag.c_str(), uid.c_str(), (unsigned long long)from);
+                m_virtual[key] = std::move(vp);
+                break;
+            }
+            case FrMsg: {
+                if (f.size() < 7) break;
+                bool reliable = f[5] != 0; uint8_t channel = f[6];
+                Bytes msg(f.begin() + 7, f.end());
+                auto v = m_virtual.find({ from, link });
+                if (v != m_virtual.end()) { v->second->lastRecv = now; OnMessage(v->second.get(), msg, channel, reliable); break; }
+                auto r = m_relays.find(link);
+                if (r != m_relays.end() && r->second->relayHost == from) { SendMessage(r->second, msg, channel, reliable); Flush(r->second); }
+                break;
+            }
+            case FrClose: {
+                auto v = m_virtual.find({ from, link });
+                if (v != m_virtual.end()) { DropPeer(v->second.get(), "remote player left"); break; }
+                auto r = m_relays.find(link);
+                if (r != m_relays.end() && r->second->relayHost == from) {
+                    Peer* p = r->second; p->relayHost = 0; m_relays.erase(r);
+                    DisconnectLocal(p, "room host closed the connection");
+                }
+                break;
+            }
+            default: break;                                      // FrPing: being heard is enough
+            }
+        }
+        // Keepalive: everyone we have a link with hears from us every 2 s; silence for 20 s
+        // means they are gone (game closed, network down).
+        std::set<uint64_t> linked;
+        for (auto& kv : m_virtual) linked.insert(kv.first.first);
+        for (auto& kv : m_relays) linked.insert(kv.second->relayHost);
+        for (uint64_t id : linked) {
+            if (now - m_lastPinged[id] >= 2000) { m_lastPinged[id] = now; m_tx->Send(id, Frame(FrPing, 0), false); }
+            auto h = m_lastHeard.find(id);
+            if (h == m_lastHeard.end()) m_lastHeard[id] = now;
+            else if (now - h->second > 20000) DropRemote(id, "no reply for 20 s");
+        }
+    }
+
     void LeaveRoom(Peer* p, const char* why)
     {
         Room* room = FindRoom(p, p->roomName);
@@ -1224,8 +1441,9 @@ private:
         room->actors.erase(nr);
         Logf("[PhotonLocal] actor %d left \"%s\" (%s) -- %zu player(s) left", nr, room->name.c_str(), why, room->actors.size());
         if (room->actors.empty()) {
-            Logf("[PhotonLocal] room \"%s\" closed", room->name.c_str());
+            Logf("[PhotonLocal]%s room \"%s\" closed", m_tag.c_str(), room->name.c_str());
             m_rooms.erase(RoomKey(room->app, room->name));
+            Advertise();
             return;
         }
         room->cache.erase(std::remove_if(room->cache.begin(), room->cache.end(), [&](const CachedEvent& ce) {

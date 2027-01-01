@@ -38,6 +38,7 @@
 // MinHook is statically linked.
 // ============================================================
 #include "photon_local_server.h"   // includes winsock2.h, so it goes before <Windows.h>
+#include "photon_steam_transport.h"
 #include <Windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -137,6 +138,9 @@ static bool g_PhotonKeepGameApp = false;
 // auth goes out as None, like KeepGameApp.
 static bool g_PhotonLocalMode = false;
 static UcoPhotonLocal::Server* g_LocalServer = nullptr;
+static UcoPhotonSteam::SteamTransport* g_SteamTransport = nullptr;   // players on other machines
+static void OnLobbyEnterCb(uint8_t* buf, uint32_t cb) { if (g_SteamTransport) g_SteamTransport->OnLobbyEnter(buf, cb); }
+static void OnSessionRequestCb(uint8_t* buf, uint32_t cb) { if (g_SteamTransport) g_SteamTransport->OnSessionRequest(buf, cb); }
 
 static void LocalServerLog(const char* line) { if (g_Log) g_Log("%s", line); }
 
@@ -1337,6 +1341,17 @@ extern "C" __declspec(dllexport) int __cdecl UCO_PluginInit(const UCO_PluginCont
         UcoPhotonLocal::g_Log = &LocalServerLog;
         UcoPhotonLocal::g_Verbose = g_PhotonVerbose;
         g_LocalServer = new UcoPhotonLocal::Server();
+        // Other players reach this server (and it reaches theirs) over Steam networking.
+        g_SteamTransport = new UcoPhotonSteam::SteamTransport();
+        if (ctx->RegisterCallbackPatcher &&
+            g_SteamTransport->Init(ctx->pSteamUser, ctx->pSteamMatchmaking)) {
+            ctx->RegisterCallbackPatcher(504, &OnLobbyEnterCb);          // LobbyEnter_t
+            ctx->RegisterCallbackPatcher(1251, &OnSessionRequestCb);     // SteamNetworkingMessagesSessionRequest_t
+            g_LocalServer->SetTransport(g_SteamTransport);
+        } else {
+            delete g_SteamTransport; g_SteamTransport = nullptr;
+            LOG("[Universal] LocalMode: solo only -- no Steam transport for other players");
+        }
         if (g_LocalServer->Start())
             LOG("[Universal] LocalMode: local Photon server started (no Photon app needed)");
         else
@@ -1361,6 +1376,7 @@ extern "C" __declspec(dllexport) void __cdecl UCO_PluginShutdown(void)
     MH_DisableHook(MH_ALL_HOOKS);
     MH_Uninitialize();
     if (g_LocalServer) { g_LocalServer->Stop(); delete g_LocalServer; g_LocalServer = nullptr; }
+    if (g_SteamTransport) { delete g_SteamTransport; g_SteamTransport = nullptr; }   // after the server thread is gone
     LOG("[Universal] plugin shutdown");
 }
 

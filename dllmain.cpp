@@ -733,6 +733,23 @@ static void PatchCallbackGameId(int iCallback, uint8* pBuf, uint32 cbBuf)
         iCallback, g_ForcedAppId, g_OriginalAppId);
 }
 
+// Plugin patchers only. The manual-dispatch path (SteamAPI_ManualDispatch_GetNextCallback)
+// runs just these: it never had the GameID fix below, and adding that would change games
+// that already work through it.
+static void RunPluginCallbackPatchers(int iCallback, uint8* pBuf, uint32 cbBuf)
+{
+    if (!pBuf || cbBuf == 0) return;
+    AcquireSRWLockShared(&g_CallbackPatcherLock);
+    size_t n = g_CallbackPatchers.size();
+    for (size_t i = 0; i < n; i++)
+    {
+        const auto& e = g_CallbackPatchers[i];
+        if (e.iCallback == iCallback)
+            e.fn(pBuf, cbBuf);
+    }
+    ReleaseSRWLockShared(&g_CallbackPatcherLock);
+}
+
 static void RunCallbackPatchers(int iCallback, uint8* pBuf, uint32 cbBuf)
 {
     if (!pBuf || cbBuf == 0) return;
