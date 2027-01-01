@@ -631,6 +631,14 @@ static void IssueDeviceIdLogin(const PendingLogin& p);   // fwd
 static void __cdecl OnCreateDeviceIdCb(const void* Data)
 {
     int32_t rc = (Data && IsReadable(Data, sizeof(int32_t))) ? *(const int32_t*)Data : -1;
+    // EOS_OperationWillRetry (19) is NOT a result: the SDK hit a network error or an
+    // HTTP lockout, is retrying itself, and will call us again with the real outcome.
+    // Treating it as a failure released the held login at once, which then failed
+    // with NotFound before the retry finished (7 Days to Die, KeepGameApp).
+    if (rc == 19) {
+        LOG("[EOSAuth] CreateDeviceId: Epic asked to retry (ResultCode=19) -- the SDK retries by itself; still holding the login.");
+        return;
+    }
     if (rc == 0 || rc == 24) {
         LOG("[EOSAuth] CreateDeviceId completed (ResultCode=%d) -- device id now exists.", rc);
         InterlockedExchange(&g_bDeviceIdReady, 1);
