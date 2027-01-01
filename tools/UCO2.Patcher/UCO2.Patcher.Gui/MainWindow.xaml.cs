@@ -418,7 +418,7 @@ public partial class MainWindow : Window
     }
 
     // Photon local mode (own Photon server, players over Steam) is the default. It covers
-    // Realtime/PUN only, so Fusion/Bolt games show the Photon app fields instead.
+    // Realtime/PUN and Bolt, not Fusion, so Fusion games show the Photon app fields instead.
     private void PhotonLocalMode_Click(object sender, RoutedEventArgs e)
     {
         if (PhotonLocalModeCheck.IsChecked != true

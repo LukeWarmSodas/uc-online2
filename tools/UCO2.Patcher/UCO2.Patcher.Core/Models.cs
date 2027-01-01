@@ -93,7 +93,7 @@ public sealed class GameScanResult
                 BackendKind.Eos => "EOS",
                 BackendKind.PlayFab => "PlayFab",
                 BackendKind.Coherence => "coherence",
-                BackendKind.PhotonBolt => "Photon Bolt (unsupported)",
+                BackendKind.PhotonBolt => "Photon Bolt",
                 _ => value.ToString()
             }));
 }
@@ -148,12 +148,13 @@ public sealed class PatchOptions
     // (None), no AppIds needed. Only works if that app accepts anonymous clients.
     public bool PhotonKeepGameApp { get; set; }
     // [Realtime] LocalMode -- no Photon app at all: each player runs a Photon server inside
-    // the game and players reach each other over Steam. Covers Realtime/PUN (incl. Voice);
-    // not Fusion or Bolt yet (see PhotonLocalModeSupported). Wins over AppIds/KeepGameApp.
+    // the game and players reach each other over Steam. Covers Realtime/PUN (incl. Voice) and
+    // Bolt, whose Photon platform is a Realtime client relaying game traffic as room events;
+    // not Fusion yet (see PhotonLocalModeSupported). Wins over AppIds/KeepGameApp.
     public bool PhotonLocalMode { get; set; }
 
     public static bool PhotonLocalModeSupported(GameScanResult game) =>
-        !game.Backends.HasFlag(BackendKind.PhotonFusion) && !game.Backends.HasFlag(BackendKind.PhotonBolt);
+        !game.Backends.HasFlag(BackendKind.PhotonFusion);
     public bool UsesPhotonLocalMode(GameScanResult game) =>
         InstallPhoton && PhotonLocalMode && PhotonLocalModeSupported(game);
     public string EosProductId { get; set; } = "";

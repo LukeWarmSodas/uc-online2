@@ -323,16 +323,16 @@ internal static class Program
         string managedGame = Path.Combine(root, "bolt-managed");
         GameScanResult managed = ScanUnityGame(managedGame, useMetadata: false);
         True(managed.Backends.HasFlag(BackendKind.PhotonBolt), "Bolt managed assembly detected");
-        True(managed.BackendLabel.Contains("Photon Bolt (unsupported)", StringComparison.Ordinal), "Bolt shown as unsupported");
-        True(managed.Warnings.Any(w => w.Contains("Bolt-specific networking is not implemented", StringComparison.Ordinal)), "Bolt limitation warning shown");
+        True(managed.BackendLabel.Contains("Photon Bolt", StringComparison.Ordinal), "Bolt shown in detected services");
+        True(managed.Warnings.Any(w => w.Contains("Bolt support is experimental", StringComparison.Ordinal)), "Bolt local mode warning shown");
         True(!managed.Backends.HasFlag(BackendKind.PhotonRealtime), "Bolt is not misclassified as Realtime");
 
         GameScanResult il2cpp = ScanUnityGame(Path.Combine(root, "bolt-il2cpp"), useMetadata: true);
         True(il2cpp.Backends.HasFlag(BackendKind.PhotonBolt), "Bolt IL2CPP metadata detected");
         True(il2cpp.Backends.HasFlag(BackendKind.PhotonRealtime), "Realtime co-detected in Bolt IL2CPP metadata");
         True(il2cpp.BackendLabel.Contains("Photon Realtime", StringComparison.Ordinal), "Realtime included in detected services label");
-        True(il2cpp.Warnings.Any(w => w.Contains("Bolt-specific networking is not implemented", StringComparison.Ordinal)), "IL2CPP Bolt limitation warning shown");
-        True(il2cpp.Warnings.Any(w => w.Contains("shared across Photon hooks", StringComparison.Ordinal)), "Shared KeepGameApp behavior explained");
+        True(il2cpp.Warnings.Any(w => w.Contains("Bolt support is experimental", StringComparison.Ordinal)), "IL2CPP Bolt local mode warning shown");
+        True(il2cpp.Warnings.Any(w => w.Contains("shared across Photon hooks", StringComparison.Ordinal)), "Shared Photon setting explained");
 
         var boltOptions = new PatchOptions
         {
@@ -361,10 +361,17 @@ internal static class Program
         boltOptions.PhotonKeepGameApp = true;
         string mixedConfig = ConfigBuilder.Build(managed, boltOptions);
         True(managed.BackendLabel.Contains("Photon Realtime", StringComparison.Ordinal)
-            && managed.BackendLabel.Contains("Photon Bolt (unsupported)", StringComparison.Ordinal), "Bolt+Realtime detected services are both reported");
+            && managed.BackendLabel.Contains("Photon Bolt", StringComparison.Ordinal), "Bolt+Realtime detected services are both reported");
         True(mixedConfig.Contains("[Realtime]") && mixedConfig.Contains("[Bolt]"), "Bolt+Realtime KeepGameApp writes both backend sections");
         True(mixedConfig.Split("KeepGameApp=1", StringSplitOptions.None).Length == 3, "KeepGameApp written for both detected backends");
         True(!BackendSettingsValidator.FindMissing(managed, boltOptions).Any(m => m.Backend == "Photon"), "Bolt+Realtime does not demand a Realtime AppId in KeepGameApp mode");
+
+        // Local mode covers Bolt: [Realtime] LocalMode=1, no KeepGameApp or AppId needed.
+        var boltLocal = new PatchOptions { OriginalAppId = 1274570, InstallOverlayProxy = false, InstallPhoton = true, PhotonLocalMode = true };
+        True(PatchOptions.PhotonLocalModeSupported(il2cpp), "Local mode supported for Bolt");
+        string localConfig = ConfigBuilder.Build(il2cpp, boltLocal);
+        True(localConfig.Contains("LocalMode=1") && !localConfig.Contains("KeepGameApp"), "Bolt local mode writes LocalMode only");
+        True(!BackendSettingsValidator.FindMissing(il2cpp, boltLocal).Any(m => m.Backend == "Photon"), "Bolt local mode requires nothing else");
         passed++;
     }
 

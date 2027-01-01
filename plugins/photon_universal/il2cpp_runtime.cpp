@@ -30,6 +30,7 @@ typedef uint32_t             (*Fn_il2cpp_method_get_param_count)(const MethodInf
 typedef void*                (*Fn_il2cpp_class_get_field_from_name)(Il2CppClass*, const char*);
 typedef size_t               (*Fn_il2cpp_field_get_offset)(void*);
 typedef void                 (*Fn_il2cpp_field_set_value)(Il2CppObject*, void*, void*);
+typedef void                 (*Fn_il2cpp_gc_wbarrier_set_field)(Il2CppObject*, void**, void*);
 
 static HMODULE g_hGameAssembly = nullptr;
 static bool    g_bReady        = false;
@@ -55,6 +56,7 @@ static Fn_il2cpp_method_get_param_count      g_method_get_param_count      = nul
 static Fn_il2cpp_class_get_field_from_name   g_class_get_field_from_name   = nullptr;
 static Fn_il2cpp_field_get_offset            g_field_get_offset            = nullptr;
 static Fn_il2cpp_field_set_value             g_field_set_value             = nullptr;
+static Fn_il2cpp_gc_wbarrier_set_field       g_wbarrier_set_field          = nullptr;   // absent on old runtimes
 static Il2CppClass*                          g_byteClass                   = nullptr;
 
 #define RESOLVE(name) \
@@ -111,6 +113,8 @@ bool IL2CPP_TryInit(void)
         GetProcAddress(g_hGameAssembly, "il2cpp_field_get_offset");
     g_field_set_value        = (Fn_il2cpp_field_set_value)
         GetProcAddress(g_hGameAssembly, "il2cpp_field_set_value");
+    g_wbarrier_set_field     = (Fn_il2cpp_gc_wbarrier_set_field)
+        GetProcAddress(g_hGameAssembly, "il2cpp_gc_wbarrier_set_field");
 
     // Attach the current native thread to the IL2CPP domain so we
     // can call into managed code safely. Required before any
@@ -465,12 +469,28 @@ int IL2CPP_GetFieldOffset(Il2CppClass* klass, const char* fieldName)
     return (int)g_field_get_offset(field);
 }
 
-bool IL2CPP_SetFieldByName(Il2CppObject* obj, const char* fieldName, void* valuePtr)
+bool IL2CPP_SetFieldByName(Il2CppObject* obj, const char* fieldName, void* valuePtr, bool isReference)
 {
     if (!g_bReady || !obj || !fieldName || !valuePtr) return false;
-    if (!g_object_get_class || !g_class_get_field_from_name || !g_field_set_value) return false;
+    if (!g_object_get_class || !g_class_get_field_from_name) return false;
     void* field = g_class_get_field_from_name(g_object_get_class(obj), fieldName);
     if (!field) return false;
+    if (isReference) {
+        // il2cpp_field_set_value is NOT consistent for reference fields: some runtimes
+        // dereference the value pointer, newer ones (DEVOUR's) store the pointer itself --
+        // which wrote a stack address into AppSettings.Server and crashed the GC. Store the
+        // object directly at the field offset, through the GC write barrier when exported.
+        if (!g_field_get_offset) return false;
+        size_t off = g_field_get_offset(field);
+        if (off < sizeof(void*) * 2) return false;   // inside the object header: not an instance field
+        void** dest = (void**)((uint8_t*)obj + off);
+        void* value = *(void**)valuePtr;
+        if (g_wbarrier_set_field) g_wbarrier_set_field(obj, dest, value);
+        else *dest = value;
+        return true;
+    }
+    // Value types: every runtime copies the field's size from valuePtr.
+    if (!g_field_set_value) return false;
     g_field_set_value(obj, field, valuePtr);
     return true;
 }

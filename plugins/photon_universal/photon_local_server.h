@@ -636,6 +636,28 @@ private:
     std::map<std::pair<uint64_t, uint32_t>, std::unique_ptr<Peer>> m_virtual;   // host side
     std::map<uint32_t, Peer*> m_relays;                                          // guest side
     std::map<uint64_t, ULONGLONG> m_lastHeard, m_lastPinged;
+    // Relay traffic, logged every 5 s while a Steam link carries game messages -- says which
+    // hop loses packets when a game's own connection times out over the relay.
+    struct Traffic { uint32_t txU = 0, txR = 0, rxU = 0, rxR = 0; uint64_t txB = 0, rxB = 0; };
+    std::map<uint64_t, Traffic> m_traffic;
+    uint32_t m_gameIn = 0, m_gameOut = 0;          // messages from / to this machine's game client
+    ULONGLONG m_lastTraffic = 0;
+    void CountTx(uint64_t to, bool rel, size_t n) { Traffic& t = m_traffic[to]; (rel ? t.txR : t.txU)++; t.txB += n; }
+    void CountRx(uint64_t from, bool rel, size_t n) { Traffic& t = m_traffic[from]; (rel ? t.rxR : t.rxU)++; t.rxB += n; }
+    void LogTraffic(ULONGLONG now)
+    {
+        if (!g_Verbose) { m_traffic.clear(); m_gameIn = m_gameOut = 0; return; }   // VerboseLog=1 only
+        if (now - m_lastTraffic < 5000) return;
+        m_lastTraffic = now;
+        if (m_traffic.empty()) { m_gameIn = m_gameOut = 0; return; }
+        for (auto& kv : m_traffic) {
+            const Traffic& t = kv.second;
+            Logf("[PhotonLocal]%s traffic 5s with %llu: sent %u unreliable + %u reliable (%llu KB), got %u + %u (%llu KB); game client %u in / %u out",
+                 m_tag.c_str(), (unsigned long long)kv.first, t.txU, t.txR, (unsigned long long)(t.txB / 1024),
+                 t.rxU, t.rxR, (unsigned long long)(t.rxB / 1024), m_gameIn, m_gameOut);
+        }
+        m_traffic.clear(); m_gameIn = m_gameOut = 0;
+    }
     std::map<std::pair<uint64_t, std::string>, std::unique_ptr<Room>> m_snaps;   // (host, room key)
     struct Pending { Peer* p; uint8_t type; Bytes body; uint8_t channel; bool reliable; uint32_t want; ULONGLONG deadline; };
     std::vector<Pending> m_pending;              // operations waiting for the room directory
@@ -825,8 +847,10 @@ private:
             f.push_back(reliable ? 1 : 0); f.push_back(channel);
             f.insert(f.end(), msg.begin(), msg.end());
             m_tx->Send(p->remote, f, reliable);
+            CountTx(p->remote, reliable, f.size());
             return;
         }
+        m_gameOut++;
         const int maxBody = p->mtu - 12 - 36;
         if ((int)msg.size() <= maxBody) {
             Bytes c;
@@ -893,7 +917,7 @@ private:
             Flush(p);
         }
         for (Peer* p : dead) if (!p->gone) DropPeer(p, "timed out");
-        if (m_tx) { TickPending(now); TickStates(now); TickAdoptions(now); TickLobbies(now); }
+        if (m_tx) { TickPending(now); TickStates(now); TickAdoptions(now); TickLobbies(now); LogTraffic(now); }
     }
 
     void DropPeer(Peer* p, const char* why)
@@ -932,6 +956,7 @@ private:
     void OnMessage(Peer* p, const Bytes& msg, uint8_t channel, bool reliable)
     {
         if (msg.size() < 2 || (msg[0] != 0xF3 && msg[0] != 0xFD)) return;
+        if (!p->isVirtual) m_gameIn++;
         uint8_t type = msg[1] & 0x7F;
         bool enc = (msg[1] & 0x80) != 0;
         if (type == 0) {                                         // Init
@@ -1493,6 +1518,7 @@ private:
         f.push_back(0xF3); f.push_back(type);
         f.insert(f.end(), body.begin(), body.end());
         m_tx->Send(p->relayHost, f, reliable);
+        CountTx(p->relayHost, reliable, f.size());
     }
 
     // Tell a local game client its connection is over (ENet DISCONNECT), then forget it.
@@ -1548,6 +1574,7 @@ private:
             case FrMsg: {
                 if (f.size() < 7) break;
                 bool reliable = f[5] != 0; uint8_t channel = f[6];
+                CountRx(from, reliable, f.size());
                 Bytes msg(f.begin() + 7, f.end());
                 auto v = m_virtual.find({ from, link });
                 if (v != m_virtual.end()) { v->second->lastRecv = now; OnMessage(v->second.get(), msg, channel, reliable); break; }

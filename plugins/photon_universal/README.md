@@ -9,7 +9,7 @@ It covers:
 - **Photon Realtime / PUN** — IL2CPP *and* Mono scripting backends, with **local mode** (no Photon app at all, the default since v1.20.31) or your own Photon app
 - **Photon Fusion 2** — IL2CPP, own Photon app only
 - **Photon Voice** — paired with a Realtime/PUN connection (served by local mode too)
-- **Photon Bolt (legacy)** — KeepGameApp pass-through only; no Bolt-specific hooks or AppId replacement
+- **Photon Bolt (legacy)** — **local mode** (experimental, v1.20.32+); Photon no longer issues Bolt apps, so there is no own-app mode
 
 It runs in one of three modes, picked in `union-crax.ini`:
 
@@ -35,8 +35,9 @@ At init the plugin detects the Unity backend (Mono vs IL2CPP) by which runtime D
 | **R.E.P.O.** | 3241660 | Mono · Realtime/PUN + Voice | **Local mode** confirmed two-player (v1.20.31): Steam invite, friends-list join, voice, host leaving. With your own apps it needs **two** (one Realtime + one Voice); the Voice slot is mandatory — Photon's NameServer rejects the connection if the Voice AppId still holds the dev's GUID. |
 | **PEAK** | 3527290 | Mono · Realtime/PUN + Voice | Same shape as R.E.P.O. — PUN + proximity-chat Voice. Confirmed with own Realtime + Voice apps; local mode not tested yet. Steam-friends-invite co-op. |
 | **Outbound** | 2681030 | IL2CPP · Fusion 2 | First Fusion target; works asset-patch-free at runtime. |
+| **DEVOUR** | 1274570 | IL2CPP · Bolt | **Local mode** (v1.20.32): hosting and a friend joining through Steam tested; a full round not yet. The lobby popup "Failed to connect. Please exit the game and restart Steam." is harmless: the game shows it when its item shop can't load prices under UCO2. Press OK. |
 
-## Local mode (default for Realtime/PUN)
+## Local mode (default for Realtime/PUN and Bolt)
 
 ```ini
 [Realtime]
@@ -53,7 +54,9 @@ How it works:
 - **Host leaving:** the host keeps every relaying player's server up to date with a copy of the room (properties, players, cached events). When the host quits or times out (20 s), the player who becomes master takes the room over on their machine and the rest reconnect to them. The game just sees the host leave and the master switch, as on real Photon.
 - **Voice** rooms are served by the same server — no Voice app needed.
 
-Status: confirmed two-player in R.E.P.O. (invite, friends-list join, voice, host leaving). Host leaving with 3+ players and public room lists across machines are tested locally only. Not for Fusion or Bolt yet.
+- **Bolt** games use the same `[Realtime] LocalMode=1` line. Bolt sends its game traffic as Photon room events, so it rides the same relay; the plugin also turns off Bolt's direct-connection (punch-through) attempt, which can't work against a local server.
+
+Status: confirmed two-player in R.E.P.O. (invite, friends-list join, voice, host leaving). Host leaving with 3+ players and public room lists across machines are tested locally only. Bolt (DEVOUR): hosting and joining tested, a full round not yet. Not for Fusion yet.
 
 Log lines to look for (`%TEMP%\uc_online2.log`):
 
@@ -187,7 +190,7 @@ This keeps the game's own AppIds (Realtime, Voice, Fusion), forces auth type `No
 
 It only gets in when the game's Photon app accepts **anonymous** clients, meaning no auth provider is configured or the dashboard's "allow anonymous clients" option is on. If the publisher's app requires Steam or custom auth, the server rejects the login. That's a server-side setting nothing on the client can override; the failed `Authenticate` shows in the log regardless of `VerboseLog`. Use your own AppIds plus the worker in that case.
 
-For Bolt, this is pass-through only: the plugin does not implement Bolt matchmaking or relay. `[Bolt] KeepGameApp=1` leaves the game's Bolt AppId alone and asks the shared Photon hooks to use anonymous auth where they apply. This is experimental and will not work if Bolt's app requires a different authentication flow.
+For Bolt, `[Bolt] KeepGameApp=1` leaves the game's Bolt AppId alone and asks the shared Photon hooks to use anonymous auth where they apply. Prefer local mode for Bolt games.
 
 ### Player display name (Steam username)
 

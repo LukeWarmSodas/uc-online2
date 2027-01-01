@@ -88,14 +88,14 @@ public sealed class GameScanner
         if (stub == SteamStubStatus.UnrecognizedBindSection)
             warnings.Add("SteamStub DRM detected with an unrecognized .bind variant, so runtime patching stays disabled. Unpack the exe with Steamless (https://github.com/atom0s/Steamless), then re-scan.");
         if (backends.HasFlag(BackendKind.PhotonBolt))
-            warnings.Add("Photon Bolt detected. Bolt-specific networking is not implemented; KeepGameApp can preserve the game's Bolt AppId, but connection success depends on Bolt's auth policy and is not guaranteed.");
+            warnings.Add("Photon Bolt detected. Photon no longer issues Bolt AppIds, so use local mode (on by default): the game runs its own Photon server and friends connect over Steam. Bolt support is experimental. KeepGameApp only works if the game's own Bolt app accepts anonymous players.");
         if (backends.HasFlag(BackendKind.PhotonBolt))
         {
             var otherPhotonProtocols = new List<string>();
             if (backends.HasFlag(BackendKind.PhotonRealtime)) otherPhotonProtocols.Add("Realtime");
             if (backends.HasFlag(BackendKind.PhotonFusion)) otherPhotonProtocols.Add("Fusion");
             if (otherPhotonProtocols.Count > 0)
-                warnings.Add($"Also detected Photon {string.Join(" and ", otherPhotonProtocols)}. KeepGameApp is enabled by default and shared across Photon hooks, so all detected Photon protocols keep their game's AppIds and use anonymous auth.");
+                warnings.Add($"Also detected Photon {string.Join(" and ", otherPhotonProtocols)}. Local mode and KeepGameApp are shared across Photon hooks, so every detected Photon protocol follows the same setting.");
         }
         if (competing.Length > 0)
             warnings.Add($"{competing.Length} competing loader file(s) will be backed up before removal when quarantine is enabled.");

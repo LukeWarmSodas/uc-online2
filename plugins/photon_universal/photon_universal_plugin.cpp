@@ -45,6 +45,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <intrin.h>
 
 #include "../../include/MinHook.h"
 #include "../../include/uco_plugin.h"
@@ -721,11 +722,135 @@ static bool InstallHook(void* target, void* detour, void** original,
 typedef bool (__fastcall *Fn_ConnectUsingSettings)(void* pThis, void* settings, const void* mi);
 static Fn_ConnectUsingSettings g_pfnOrigConnectUsingSettings = nullptr;
 static void* NewStrIL2CPP(const char* s) { return IL2CPP_StringNew(s); }
-static bool SetFieldIL2CPP(void* o, const char* f, void* v, bool) { return IL2CPP_SetFieldByName((Il2CppObject*)o, f, v); }
+static bool SetFieldIL2CPP(void* o, const char* f, void* v, bool ref) { return IL2CPP_SetFieldByName((Il2CppObject*)o, f, v, ref); }
 static bool __fastcall Hooked_ConnectUsingSettings(void* pThis, void* settings, const void* mi)
 {
     ApplyLocalSettings(settings, &NewStrIL2CPP, &SetFieldIL2CPP, "[Realtime]");
     return g_pfnOrigConnectUsingSettings(pThis, settings, mi);
+}
+
+// LocalMode + Photon Bolt: Bolt's Photon platform first tries a direct (STUN punch-through)
+// connection and only then relays through the room. Under LocalMode the relay IS the
+// connection (over Steam), and the doomed direct attempt fires Bolt's ConnectFailed --
+// DEVOUR shows "Failed to connect" for it even though the relay then succeeds. Bolt calls
+// PhotonPlatformConfig.ToPhotonAppSettings when it connects; clear UsePunchThrough there,
+// before any room is created or joined.
+typedef void* (__fastcall *Fn_ToPhotonAppSettings)(void* config, const void* mi);
+static Fn_ToPhotonAppSettings g_pfnOrigToPhotonAppSettings = nullptr;
+static void* __fastcall Hooked_ToPhotonAppSettings(void* config, const void* mi)
+{
+    if (config) {
+        uint8_t no = 0;
+        bool ok = IL2CPP_SetFieldByName((Il2CppObject*)config, "UsePunchThrough", &no);
+        static bool logged = false;
+        if (!logged) { logged = true; LOG("[Bolt] LocalMode: punch-through %s -- Bolt connects through the relay (over Steam)", ok ? "off" : "NOT turned off"); }
+    }
+    return g_pfnOrigToPhotonAppSettings(config, mi);
+}
+
+// Bolt diagnostics (LocalMode). Bolt's own BoltLog is compiled out of shipping games, but its
+// UdpKit layer -- the part that runs the Photon relay and decides to give up -- still logs
+// through UdpLog. Copy that into our log, with PhotonPoller's connect-state changes, so a
+// session that ends on its own says why.
+static std::string Il2CppStr(const void* str)
+{
+    if (!str) return "(null)";
+    int len = *(const int*)((const uint8_t*)str + 0x10);
+    const wchar_t* w = (const wchar_t*)((const uint8_t*)str + 0x14);
+    if (len <= 0) return "";
+    if (len > 2000) len = 2000;
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, len, nullptr, 0, nullptr, nullptr);
+    std::string out(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, len, &out[0], n, nullptr, nullptr);
+    return out;
+}
+typedef void (*Fn_UdpLogWrite)(uint32_t level, void* message, const void* mi);
+typedef void (*Fn_UdpLogFlag)(uint32_t flag, const void* mi);
+typedef void (*Fn_ChangeState)(int state, int error, const void* mi);
+typedef void (*Fn_StaticVoid)(const void* mi);
+typedef void (*Fn_ConnectFailed)(bool refused, const void* mi);
+static Fn_UdpLogWrite   g_pfnOrigUdpLogWrite = nullptr;
+static Fn_UdpLogFlag    g_pfnOrigUdpLogDisable = nullptr;
+static Fn_ChangeState   g_pfnOrigChangeState = nullptr;
+static Fn_StaticVoid    g_pfnOrigBoltDisconnect = nullptr;
+static Fn_ConnectFailed g_pfnOrigPollerConnectFailed = nullptr;
+static const uint32_t kUdpLogInfoWarn = 1 | 16;             // UdpLog.INFO | UdpLog.WARN
+static void Hooked_UdpLogWrite(uint32_t level, void* message, const void* mi)
+{
+    const char* lv = level == 0 ? "error" : level == 16 ? "warn" : level == 1 ? "info" : "debug";
+    if (level == 0 || level == 16 || g_PhotonVerbose)      // info chatter only with VerboseLog=1
+    LOG("[Bolt] udpkit %s: %s", lv, Il2CppStr(message).c_str());
+    g_pfnOrigUdpLogWrite(level, message, mi);
+}
+static void Hooked_UdpLogDisable(uint32_t flag, const void* mi)
+{
+    g_pfnOrigUdpLogDisable(flag & ~kUdpLogInfoWarn, mi);  // keep info/warn on for the log above
+}
+static void Hooked_ChangeState(int state, int error, const void* mi)
+{
+    static const char* names[] = { "Idle", "Connected", "Refused", "CreateRoomPending", "CreateRoomFailed",
+        "JoinRoomPending", "JoinRoomFailed", "DisconnectPending", "DirectPending", "DirectFailed",
+        "DirectSuccess", "RelayPending", "RelayFailed", "RelaySuccess" };
+    LOG("[Bolt] connect state -> %s (%d)%s", state >= 0 && state < 14 ? names[state] : "?", state,
+        error ? " error " : "");
+    if (error) LOG("[Bolt]   error code %d", error);
+    g_pfnOrigChangeState(state, error, mi);
+}
+static void Hooked_BoltDisconnect(const void* mi)
+{
+    LOG("[Bolt] Bolt asked its Photon connection to disconnect");
+    g_pfnOrigBoltDisconnect(mi);
+}
+static void Hooked_PollerConnectFailed(bool refused, const void* mi)
+{
+    LOG("[Bolt] connect attempt failed%s", refused ? " (refused)" : "");
+    g_pfnOrigPollerConnectFailed(refused, mi);
+}
+static const char* DisconnectCauseName(int c)
+{
+    static const char* n[] = { "None", "ExceptionOnConnect", "DnsExceptionOnConnect", "ServerAddressInvalid",
+        "Exception", "ServerTimeout", "ClientTimeout", "DisconnectByServerLogic", "DisconnectByServerReasonUnknown",
+        "InvalidAuthentication", "CustomAuthenticationFailed", "AuthenticationTicketExpired", "MaxCcuReached",
+        "InvalidRegion", "OperationNotAllowedInCurrentState", "DisconnectByClientLogic", "DisconnectByOperationLimit",
+        "DisconnectByDisconnectMessage", "ApplicationQuit" };
+    return c >= 0 && c < 19 ? n[c] : "?";
+}
+typedef void (__fastcall *Fn_InstInt)(void* self, int v, const void* mi);
+static Fn_InstInt g_pfnOrigBoltOnDisconnected = nullptr;
+static Fn_InstInt g_pfnOrigLbcDisconnect = nullptr;
+static void __fastcall Hooked_BoltOnDisconnected(void* self, int cause, const void* mi)
+{
+    LOG("[Bolt] Photon connection closed: %s (%d)", DisconnectCauseName(cause), cause);
+    g_pfnOrigBoltOnDisconnected(self, cause, mi);
+}
+static void __fastcall Hooked_LbcDisconnect(void* self, int cause, const void* mi)
+{
+    LOG("[Bolt] game called Disconnect(%s) -- %p", DisconnectCauseName(cause), _ReturnAddress());
+    g_pfnOrigLbcDisconnect(self, cause, mi);
+}
+static int InstallBoltDiagnostics()
+{
+    const char* img = "udpkit.platform.photon";
+    int n = 0;
+    if (void* fn = IL2CPP_FindMethodPtr("udpkit", "UdpKit", "UdpLog", "Write", 2))
+        if (InstallHook(fn, (void*)&Hooked_UdpLogWrite, (void**)&g_pfnOrigUdpLogWrite, "Bolt UdpLog.Write")) {
+            ++n;
+            if (void* en = IL2CPP_FindMethodPtr("udpkit", "UdpKit", "UdpLog", "Enable", 1))
+                ((Fn_UdpLogFlag)en)(kUdpLogInfoWarn, nullptr);
+            if (void* dis = IL2CPP_FindMethodPtr("udpkit", "UdpKit", "UdpLog", "Disable", 1))
+                if (InstallHook(dis, (void*)&Hooked_UdpLogDisable, (void**)&g_pfnOrigUdpLogDisable, "Bolt UdpLog.Disable")) ++n;
+        }
+    if (void* fn = IL2CPP_FindMethodPtr(img, "UdpKit.Platform.Photon", "PhotonPoller", "ChangeState", 2))
+        if (InstallHook(fn, (void*)&Hooked_ChangeState, (void**)&g_pfnOrigChangeState, "Bolt PhotonPoller.ChangeState")) ++n;
+    if (void* fn = IL2CPP_FindMethodPtr(img, "UdpKit.Platform.Photon", "PhotonPoller", "BoltDisconnect", 0))
+        if (InstallHook(fn, (void*)&Hooked_BoltDisconnect, (void**)&g_pfnOrigBoltDisconnect, "Bolt PhotonPoller.BoltDisconnect")) ++n;
+    if (void* fn = IL2CPP_FindMethodPtr(img, "UdpKit.Platform.Photon.Realtime", "PhotonClient", "OnDisconnected", 1))
+        if (InstallHook(fn, (void*)&Hooked_BoltOnDisconnected, (void**)&g_pfnOrigBoltOnDisconnected, "Bolt PhotonClient.OnDisconnected")) ++n;
+    if (void* fn = IL2CPP_FindMethodPtr("PhotonRealtime", "Photon.Realtime", "LoadBalancingClient", "Disconnect", 1))
+        if (InstallHook(fn, (void*)&Hooked_LbcDisconnect, (void**)&g_pfnOrigLbcDisconnect, "LoadBalancingClient.Disconnect")) ++n;
+    if (void* fn = IL2CPP_FindMethodPtr(img, "UdpKit.Platform.Photon", "PhotonPoller", "ConnectFailed", 1))
+        if (InstallHook(fn, (void*)&Hooked_PollerConnectFailed, (void**)&g_pfnOrigPollerConnectFailed, "Bolt PhotonPoller.ConnectFailed")) ++n;
+    return n;
 }
 
 static bool TryInstall()
@@ -790,6 +915,14 @@ static bool TryInstall()
             "LoadBalancingClient", "ConnectUsingSettings", 1);
         if (InstallHook(fn, (void*)&Hooked_ConnectUsingSettings,
             (void**)&g_pfnOrigConnectUsingSettings, "ConnectUsingSettings (LocalMode)")) ++installed;
+        // Bolt only; absent in plain PUN/Realtime games, so no log when missing.
+        fn = IL2CPP_FindMethodPtr("udpkit.platform.photon", "UdpKit.Platform",
+            "PhotonPlatformConfig", "ToPhotonAppSettings", 0);
+        if (fn && InstallHook(fn, (void*)&Hooked_ToPhotonAppSettings,
+            (void**)&g_pfnOrigToPhotonAppSettings, "Bolt ToPhotonAppSettings (LocalMode)")) {
+            ++installed;
+            LOG("[Bolt] diagnostics: %d hook(s)", InstallBoltDiagnostics());
+        }
     }
 
     if (installed == 0) return false;
