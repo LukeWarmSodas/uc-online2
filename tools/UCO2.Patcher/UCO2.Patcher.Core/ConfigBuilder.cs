@@ -22,6 +22,7 @@ public static partial class ConfigBuilder
         output.AppendLine($"EmulateTicket={Bool(options.EmulateTicket)}");
         output.AppendLine($"SDR={Bool(options.EnableSdr)}");
         output.AppendLine($"InventoryAutoGrant={Bool(options.InventoryAutoGrant)}");
+        output.AppendLine($"ItemShop={Bool(options.ItemShop)}");
         output.AppendLine($"RealAppIdEnv={Bool(options.RealAppIdEnv)}");
         output.AppendLine($"RealFriendGame={Bool(options.RealFriendGame)}");
         output.AppendLine($"LocalSaves={Bool(options.LocalSaves)}");

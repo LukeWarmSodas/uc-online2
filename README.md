@@ -146,6 +146,7 @@ All keys live under `[Settings]` unless noted.
 | `RealAppIdEnv` | `false` | Show the game its real AppId in the `SteamAppId` env for a startup check. Requires `ogAppId`. |
 | `RealFriendGame` | `false` | Show friends who are on the spoofed AppId as playing this game, for games that check which game a friend is in before offering a join. A friend really playing Spacewar shows up the same way. Requires `ogAppId`. |
 | `InventoryAutoGrant` | `false` | Serve `ISteamInventory` purchases/grants from a local store. |
+| `ItemShop` | `false` | Fill the game's Steam Inventory item shop. Steam refuses prices under the spoofed AppId, so shops come up empty (DEVOUR then shows "Failed to connect... restart Steam"). The patcher's **Fill item shop** toggle saves the game's items and USD prices from Steam's public item store to `uco_itemshop_<appid>.txt`, and UCO2 answers price requests from it. |
 | `ForceOwnership` | `true` | Answer ownership checks for the real AppId. |
 
 ### Saves and Steam Cloud

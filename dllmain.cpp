@@ -616,6 +616,8 @@ BOOL WINAPI DllMain(HMODULE hModule, DWORD dwReason, LPVOID lpReserved)
 		// and persist (real Steam has no items for the spoofed AppId).
 		if (s_PluginLoader.GetInventoryAutoGrant())
 			UcoInvEmu::Init(s_PluginLoader.GetIniPath(), s_PluginLoader.GetOgAppId());
+		if (s_PluginLoader.GetItemShop())
+			UcoInvEmu::InitShop(s_PluginLoader.GetIniPath(), s_PluginLoader.GetOgAppId());
 
 		// Local Steam Cloud: keep saves out of the spoofed AppId's shared
 		// 480/remote bucket, where UCO2 games collide with each other.

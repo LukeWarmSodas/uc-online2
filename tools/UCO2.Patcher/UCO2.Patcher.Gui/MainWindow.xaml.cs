@@ -213,6 +213,7 @@ public partial class MainWindow : Window
         EmulateTicketCheck.IsChecked = ini.GetBool("Settings", "EmulateTicket");
         SdrCheck.IsChecked = ini.GetBool("Settings", "SDR");
         InventoryGrantCheck.IsChecked = ini.GetBool("Settings", "InventoryAutoGrant");
+        ItemShopCheck.IsChecked = ini.GetBool("Settings", "ItemShop");
         LegacyClientBox.Text = ini.Get("Settings", "Client");
 
         PhotonCheck.IsChecked = game.Backends.HasFlag(BackendKind.PhotonRealtime) || game.Backends.HasFlag(BackendKind.PhotonFusion)
@@ -284,7 +285,7 @@ public partial class MainWindow : Window
         [
             "AppId", "ogAppId", "PluginsFolder", "GetStubbedLol", "LoadOverlay", "LogOverlay",
             "WarnOverlayDisabled", "VerboseLog", "ForceOwnership", "PassthroughTicket", "EmulateTicket",
-            "SDR", "InventoryAutoGrant", "Client", "RealAppIdEnv", "RealFriendGame", "LocalSaves"
+            "SDR", "InventoryAutoGrant", "ItemShop", "Client", "RealAppIdEnv", "RealFriendGame", "LocalSaves"
         ];
         AdditionalFlagsBox.Text = string.Join(Environment.NewLine, ini.GetSection("Settings")
             .Where(pair => !known.Contains(pair.Key, StringComparer.OrdinalIgnoreCase))
@@ -315,6 +316,7 @@ public partial class MainWindow : Window
             EmulateTicket = EmulateTicketCheck.IsChecked == true,
             EnableSdr = SdrCheck.IsChecked == true,
             InventoryAutoGrant = InventoryGrantCheck.IsChecked == true,
+            ItemShop = ItemShopCheck.IsChecked == true,
             InstallPhoton = PhotonCheck.IsChecked == true,
             InstallEos = EosCheck.IsChecked == true,
             InstallPlayFab = PlayFabCheck.IsChecked == true,
@@ -649,6 +651,9 @@ public partial class MainWindow : Window
                 profileWarning = ex.Message;
                 Log($"Backend settings were not saved: {ex.Message}");
             }
+            if (plan.Options.ItemShop && uint.TryParse(OriginalAppIdBox.Text.Trim(), out uint shopAppId) && shopAppId != 0
+                && !File.Exists(ItemShop.FilePath(scan.ConfigDirectory, shopAppId)))
+                await SaveItemShopAsync(shopAppId, interactive: false);
             await RefreshBackupsAsync();
             RefreshPlan(selectChangesTab: false);
             SetNormalStatus("Patch completed and verified");
@@ -902,6 +907,48 @@ public partial class MainWindow : Window
 
     // Downloads the listed Workshop items with SteamCMD (the user's own login, typed
     // into SteamCMD's window) and copies each into the game's Workshop folder.
+    // "Fill item shop": fetch the game's item list + prices as soon as it's turned on,
+    // so a problem (no AppId, nothing for sale, offline) shows while the user is here.
+    private async void ItemShopCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (ItemShopCheck.IsChecked != true) return;
+        if (scan is null || !uint.TryParse(OriginalAppIdBox.Text.Trim(), out uint appId) || appId == 0)
+        {
+            ItemShopCheck.IsChecked = false;
+            NativeDialog.Warn(this, "Fill item shop", "Choose a game folder and enter the game's real Steam AppId first.");
+            return;
+        }
+        if (!await SaveItemShopAsync(appId, interactive: true)) ItemShopCheck.IsChecked = false;
+    }
+
+    private async Task<bool> SaveItemShopAsync(uint appId, bool interactive)
+    {
+        if (scan is null) return false;
+        try
+        {
+            SetBusy(true, "Fetching the item shop from Steam...");
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 UCO2.Patcher");
+            int count = await ItemShop.SaveAsync(http, scan.ConfigDirectory, appId);
+            if (count == 0)
+            {
+                Log($"Item shop: Steam's item store lists nothing for sale for AppId {appId}.");
+                if (interactive) NativeDialog.Warn(this, "Fill item shop",
+                    $"Steam's item store has no items for sale for AppId {appId}, so there's nothing to fill the shop with. This game probably doesn't sell items through Steam Inventory.");
+                return false;
+            }
+            Log($"Item shop: saved {count} item(s) with USD prices to {ItemShop.FileName(appId)}.");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log($"Item shop: could not fetch from Steam: {ex.Message}");
+            if (interactive) NativeDialog.Warn(this, "Fill item shop", $"Couldn't get the item list from Steam's item store:\n{ex.Message}");
+            return false;
+        }
+        finally { SetBusy(false); }
+    }
+
     private async void WorkshopDownload_Click(object sender, RoutedEventArgs e)
     {
         try

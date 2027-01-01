@@ -237,6 +237,17 @@ uint32 GetOgAppId()
 		return IniReadBool("InventoryAutoGrant", false);
 	}
 
+	// [Settings] ItemShop=true -- answer RequestPrices/GetItemsWithPrices from
+	// uco_itemshop_<ogAppId>.txt (saved by the patcher from Steam's public item
+	// store), since Steam refuses prices for the spoofed AppId. Off by default.
+	bool GetItemShop()
+	{
+		if (m_IniPath[0] == '\0')
+			return false;
+
+		return IniReadBool("ItemShop", false);
+	}
+
 	// [Settings] LocalSaves=true (DEFAULT ON) -- keep Steam Cloud saves out of the
 	// spoofed AppId's shared bucket. Real Steam binds ISteamRemoteStorage to the
 	// RUNNING app, so every UCO2 game otherwise writes into 480/remote together and

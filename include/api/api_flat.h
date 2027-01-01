@@ -7662,6 +7662,8 @@ S_API SteamAPICall_t S_CALLTYPE SteamAPI_ISteamInventory_StartPurchase(intptr_t 
 }
 S_API SteamAPICall_t S_CALLTYPE SteamAPI_ISteamInventory_RequestPrices(intptr_t instancePtr)
 {
+	if (UcoInvEmu::ShopEnabled())
+		return UcoInvEmu::RequestPrices();
 	if (g_bServerReady == true)
 	{
 		if (instancePtr == (intptr_t)g_ServerCtx.SteamInventory() || g_bClientReady == false)
@@ -7673,6 +7675,8 @@ S_API SteamAPICall_t S_CALLTYPE SteamAPI_ISteamInventory_RequestPrices(intptr_t 
 }
 S_API uint32 S_CALLTYPE SteamAPI_ISteamInventory_GetNumItemsWithPrices(intptr_t instancePtr)
 {
+	if (UcoInvEmu::ShopEnabled())
+		return UcoInvEmu::GetNumItemsWithPrices();
 	if (g_bServerReady == true)
 	{
 		if (instancePtr == (intptr_t)g_ServerCtx.SteamInventory() || g_bClientReady == false)
@@ -7684,6 +7688,8 @@ S_API uint32 S_CALLTYPE SteamAPI_ISteamInventory_GetNumItemsWithPrices(intptr_t 
 }
 S_API bool S_CALLTYPE SteamAPI_ISteamInventory_GetItemsWithPrices(intptr_t instancePtr, SteamItemDef_t *pArrayItemDefs, uint64 *pCurrentPrices, uint64 *pBasePrices, uint32 unArrayLength)
 {
+	if (UcoInvEmu::ShopEnabled())
+		return UcoInvEmu::GetItemsWithPrices(pArrayItemDefs, pCurrentPrices, pBasePrices, unArrayLength);
 	if (g_bServerReady == true)
 	{
 		if (instancePtr == (intptr_t)g_ServerCtx.SteamInventory() || g_bClientReady == false)
@@ -7695,6 +7701,8 @@ S_API bool S_CALLTYPE SteamAPI_ISteamInventory_GetItemsWithPrices(intptr_t insta
 }
 S_API bool S_CALLTYPE SteamAPI_ISteamInventory_GetItemPrice(intptr_t instancePtr, SteamItemDef_t iDefinition, uint64 *pCurrentPrice, uint64 *pBasePrice)
 {
+	if (UcoInvEmu::ShopEnabled())
+		return UcoInvEmu::GetItemPrice(iDefinition, pCurrentPrice, pBasePrice);
 	if (g_bServerReady == true)
 	{
 		if (instancePtr == (intptr_t)g_ServerCtx.SteamInventory() || g_bClientReady == false)

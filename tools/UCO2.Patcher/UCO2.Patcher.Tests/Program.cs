@@ -18,6 +18,16 @@ internal static class Program
             return 0;
         }
 
+        // --itemshop <appid> <folder>: live fetch from Steam's item store, as the GUI does.
+        if (args.Length == 3 && args[0].Equals("--itemshop", StringComparison.OrdinalIgnoreCase))
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 UCO2.Patcher");
+            int count = await ItemShop.SaveAsync(http, args[2], uint.Parse(args[1]));
+            Console.WriteLine($"{count} item(s) -> {ItemShop.FilePath(args[2], uint.Parse(args[1]))}");
+            return 0;
+        }
+
         string root = Path.Combine(Path.GetTempPath(), "UCO2.Patcher.Tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
@@ -40,6 +50,7 @@ internal static class Program
             TestBoltDetection(root);
             TestAdvancedAndProxyConfig(root);
             TestWorkshopItems(root);
+            TestItemShop(root);
             await TestMixedArchitectureSteamApis(root);
             await TestSelfUpdateLayout(root);
             await TestBackupRestoreAndPackage(root);
@@ -55,6 +66,40 @@ internal static class Program
         {
             try { Directory.Delete(root, recursive: true); } catch { }
         }
+    }
+
+    private static void TestItemShop(string root)
+    {
+        // Real ajaxgetitemdefs markup (DEVOUR, trimmed) plus a sale item: the struck-out
+        // original is the base price, the lower one the current price.
+        const string block = "<div class=\"item_def_grid_item \">\n\t<div class=\"item_def_icon_container\"><a href=\"https://store.steampowered.com/itemstore/1274570/detail/74/\"><img class=\"item_def_icon\"></a></div>\n\t<div><div class=\"item_def_name ellipsis\"><a href=\"https://store.steampowered.com/itemstore/1274570/detail/74/\" style=\"color: #7d6d00;\">All Me &amp; You</a></div>\n\t<div class=\"item_def_price\">\n\t\t$0.75\t\t\t</div></div></div>";
+        const string sale = "<div class=\"item_def_grid_item \"><a href=\"https://store.steampowered.com/itemstore/1274570/detail/129/\"></a><div class=\"item_def_name ellipsis\"><a href=\"x\">Bad Omen</a></div><div class=\"item_def_price\"><span class=\"discount_original_price\">$1,001.99</span> $1.00</div></div>";
+        const string noPrice = "<div class=\"item_def_grid_item \"><a href=\"https://store.steampowered.com/itemstore/1274570/detail/5/\"></a><div class=\"item_def_price\">Free</div></div>";
+        string json = "{\"success\":true,\"pagesize\":\"100\",\"total_count\":\"59\",\"start\":\"0\",\"results_html\":"
+            + System.Text.Json.JsonSerializer.Serialize(block + sale + noPrice) + "}";
+        var (items, total) = ItemShop.ParsePage(json);
+        Equal(59, total, "store total_count, sent as a string or a number");
+        Equal(2, items.Count, "items without a dollar price are skipped");
+        Equal(74, items[0].DefId, "defid from the detail link");
+        Equal("All Me & You", items[0].Name, "name html-decoded");
+        Equal(75ul, items[0].CurrentCents, "price in cents");
+        Equal(75ul, items[0].BaseCents, "no sale: base = current");
+        Equal(100ul, items[1].CurrentCents, "sale price is current");
+        Equal(100199ul, items[1].BaseCents, "original price is base (thousands separator)");
+        Equal(0, ItemShop.ParsePage("{\"success\":false}").Items.Count, "failed answer");
+
+        string file = ItemShop.Format(1274570, items);
+        True(file.Contains("currency=USD\n"), "currency line");
+        True(file.Contains("\n74 75 75  ; All Me & You\n"), "item line the DLL parses (defid current base)");
+        True(file.Contains("\n129 100 100199  ; Bad Omen\n"), "sale item line");
+        Equal("uco_itemshop_1274570.txt", ItemShop.FileName(1274570), "file name matches the DLL");
+
+        GameScanResult game = FakeGame(root);
+        True(ConfigBuilder.Build(game, new PatchOptions { OriginalAppId = 123, InstallOverlayProxy = false, ItemShop = true })
+            .Contains("ItemShop=true"), "ItemShop written to [Settings]");
+        True(ConfigBuilder.Build(game, new PatchOptions { OriginalAppId = 123, InstallOverlayProxy = false })
+            .Contains("ItemShop=false"), "ItemShop off by default");
+        passed++;
     }
 
     private static void TestSteamStoreSearch()

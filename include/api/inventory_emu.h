@@ -170,6 +170,110 @@ namespace UcoInvEmu {
         return hCall;
     }
 
+    // --- item shop: prices served from a file the patcher saves ---------------
+    //
+    // [Settings] ItemShop=true. Steam answers RequestPrices with AccessDenied for
+    // the spoofed AppId, so a game's shop comes up empty -- and some games take an
+    // empty shop to mean Steam is broken (DEVOUR: "Failed to connect. Please exit
+    // the game and restart Steam."). The patcher saves the game's item ids and
+    // prices from Steam's public item store to uco_itemshop_<appid>.txt beside the
+    // ini, and RequestPrices / GetItemsWithPrices / GetItemPrice are answered from
+    // it. Independent of InventoryAutoGrant: that one owns purchases and owned items.
+    //
+    // File format (the patcher writes it; see ItemShop.cs):
+    //   ; comment lines
+    //   currency=USD
+    //   <defid> <current price> <base price>      prices in cents
+    struct ShopItem { SteamItemDef_t def; uint64 current; uint64 base; };
+    static bool s_shopEnabled = false;
+    static std::vector<ShopItem> s_shop;
+    static char s_currency[4] = "USD";
+
+    inline bool ShopEnabled() { return s_shopEnabled; }
+
+    inline void InitShop(const char* iniPath, uint32_t appId) {
+        if (!iniPath || !iniPath[0]) return;
+        std::string dir(iniPath);
+        size_t slash = dir.find_last_of("\\/");
+        dir = (slash == std::string::npos) ? std::string(".") : dir.substr(0, slash);
+        char name[64]; _snprintf_s(name, sizeof(name), _TRUNCATE, "\\uco_itemshop_%u.txt", appId);
+        std::string path = dir + name;
+
+        std::lock_guard<std::recursive_mutex> g(s_lock);
+        s_shop.clear();
+        FILE* f = nullptr; fopen_s(&f, path.c_str(), "rb");
+        if (!f) {
+            UCOLOG("[UCOnline2] ItemShop is on but %s is missing -- re-run the patcher with 'Fill item shop' on", path.c_str());
+            return;
+        }
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            if (line[0] == ';' || line[0] == '#') continue;
+            char cur[8] = {};
+            if (sscanf_s(line, "currency=%3s", cur, (unsigned)sizeof(cur)) == 1) {
+                memcpy(s_currency, cur, 3); s_currency[3] = 0;
+                continue;
+            }
+            int def; unsigned long long now, base;
+            int n = sscanf_s(line, "%d %llu %llu", &def, &now, &base);
+            if (n >= 2 && def > 0) s_shop.push_back({ (SteamItemDef_t)def, now, n == 3 ? base : now });
+        }
+        fclose(f);
+        s_shopEnabled = true;
+        UCOLOG("[UCOnline2] ItemShop: %zu priced item(s) in %s from %s", s_shop.size(), s_currency, path.c_str());
+    }
+
+    // Queue an async call result of our own and announce it (same path as
+    // StartPurchase): GetAPICallResult / CCallResult pick it up by hCall.
+    inline SteamAPICall_t QueueCall(int iCallback, const void* data, uint32 size) {
+        SteamAPICall_t hCall = s_nextCall++;
+        s_calls[hCall] = { iCallback, std::vector<uint8_t>((const uint8_t*)data, (const uint8_t*)data + size) };
+        SteamAPICallCompleted_t done{};
+        done.m_hAsyncCall = hCall;
+        done.m_iCallback = iCallback;
+        done.m_cubParam = size;
+        GetDispatcher()->PostCallback(SteamAPICallCompleted_t::k_iCallback, &done, sizeof(done), g_ClientUser, false, 10);
+        return hCall;
+    }
+
+    inline SteamAPICall_t RequestPrices() {
+        std::lock_guard<std::recursive_mutex> g(s_lock);
+        SteamInventoryRequestPricesResult_t res{};
+        res.m_result = k_EResultOK;
+        memcpy(res.m_rgchCurrency, s_currency, 4);
+        SteamAPICall_t h = QueueCall(SteamInventoryRequestPricesResult_t::k_iCallback, &res, sizeof(res));
+        UCOLOG("[UCOnline2] ItemShop: RequestPrices -> %zu item(s) in %s (call %llu)", s_shop.size(), s_currency, (unsigned long long)h);
+        return h;
+    }
+
+    inline uint32 GetNumItemsWithPrices() {
+        std::lock_guard<std::recursive_mutex> g(s_lock);
+        return (uint32)s_shop.size();
+    }
+
+    inline bool GetItemsWithPrices(SteamItemDef_t* defs, uint64* current, uint64* base, uint32 len) {
+        std::lock_guard<std::recursive_mutex> g(s_lock);
+        if (!defs) return false;
+        uint32 n = len < (uint32)s_shop.size() ? len : (uint32)s_shop.size();
+        for (uint32 i = 0; i < n; ++i) {
+            defs[i] = s_shop[i].def;
+            if (current) current[i] = s_shop[i].current;
+            if (base) base[i] = s_shop[i].base;
+        }
+        return true;
+    }
+
+    inline bool GetItemPrice(SteamItemDef_t def, uint64* current, uint64* base) {
+        std::lock_guard<std::recursive_mutex> g(s_lock);
+        for (auto& it : s_shop)
+            if (it.def == def) {
+                if (current) *current = it.current;
+                if (base) *base = it.base;
+                return true;
+            }
+        return false;
+    }
+
     // --- result accessors (only ever called for our own handles) --------------
 
     inline EResult GetResultStatus(SteamInventoryResult_t) { return k_EResultOK; }

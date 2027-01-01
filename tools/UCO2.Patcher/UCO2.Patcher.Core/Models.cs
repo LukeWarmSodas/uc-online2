@@ -115,6 +115,9 @@ public sealed class PatchOptions
     public bool EmulateTicket { get; set; }
     public bool EnableSdr { get; set; }
     public bool InventoryAutoGrant { get; set; }
+    // [Settings] ItemShop -- answer the game's Steam Inventory price requests from
+    // uco_itemshop_<appid>.txt, saved from Steam's public item store (ItemShop.cs).
+    public bool ItemShop { get; set; }
     // [Settings] RealAppIdEnv -- expose ogAppId in the SteamAppId env for games that
     // read it at startup and quit if it isn't their real AppId (e.g. Valheim).
     public bool RealAppIdEnv { get; set; }
