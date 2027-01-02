@@ -310,16 +310,20 @@
                                                      ToolTip="One per line, e.g. 3861680154=Cartoon cursor, or paste a steamcommunity.com/sharedfiles/filedetails/?id=… link. Written to [Workshop]." />
                                             <Grid Margin="0,8,0,0">
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                                <Grid>
+                                                <Grid x:Name="SteamCmdUserPanel" Visibility="Collapsed">
                                                     <TextBox x:Name="SteamCmdUserBox" Height="30" VerticalContentAlignment="Center" TextChanged="SteamCmdUserBox_TextChanged"
-                                                             ToolTip="Your Steam account name (not your password). SteamCMD asks for the password and Steam Guard code in its own window." />
+                                                             ToolTip="Your Steam account name (not your password), only needed when SteamCMD has to download something. SteamCMD asks for the password and Steam Guard code in its own window." />
                                                     <TextBlock x:Name="SteamCmdUserPlaceholder" Text="Steam account name" Foreground="{StaticResource FaintBrush}"
                                                                Margin="9,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
                                                 </Grid>
                                                 <Button x:Name="WorkshopDownloadButton" Grid.Column="1" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
-                                                        Content="Download with SteamCMD" Click="WorkshopDownload_Click" />
+                                                        Content="Download items" Click="WorkshopDownload_Click" />
                                             </Grid>
-                                            <TextBlock Text="Opens SteamCMD in its own window: type your password and Steam Guard code there. Workshop files for a paid game only download for an account that owns it."
+                                            <ToggleButton x:Name="WorkshopSiteCheck" Style="{StaticResource OptionToggle}" IsChecked="True" Margin="0,8,0,0"
+                                                          Content="Try SteamWorkshop.site first"
+                                                          Checked="WorkshopSiteCheck_Changed" Unchecked="WorkshopSiteCheck_Changed"
+                                                          ToolTip="Ask steamworkshop.site's public API for each item first. It downloads on its own servers, so it also works for games your account doesn't own, and needs no login. It's a third party: the files don't come straight from Valve. Turn this off to use only SteamCMD." />
+                                            <TextBlock x:Name="SteamCmdHint" Visibility="Collapsed" Text="Items SteamWorkshop.site can't get are tried with SteamCMD, which opens in its own window: type your password and Steam Guard code there (the account name is only needed then). SteamCMD only downloads Workshop files for a paid game to an account that owns it."
                                                        Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0" />
                                         </StackPanel>
                                     </Border>

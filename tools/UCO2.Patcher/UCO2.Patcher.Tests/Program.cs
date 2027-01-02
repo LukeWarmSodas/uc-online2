@@ -51,6 +51,7 @@ internal static class Program
             TestAdvancedAndProxyConfig(root);
             TestWorkshopItems(root);
             TestItemShop(root);
+            TestWorkshopSite(root);
             await TestMixedArchitectureSteamApis(root);
             await TestSelfUpdateLayout(root);
             await TestBackupRestoreAndPackage(root);
@@ -66,6 +67,50 @@ internal static class Program
         {
             try { Directory.Delete(root, recursive: true); } catch { }
         }
+    }
+
+    private static void TestWorkshopSite(string root)
+    {
+        // Job answers, in the shape the API docs show.
+        WorkshopSite.Job queued = WorkshopSite.ParseJob(
+            "{\"job\":{\"id\":\"e9a1\",\"item_id\":\"3846751353\",\"status\":\"queued\",\"progress\":0," +
+            "\"links\":{\"self\":\"x\",\"download\":null}},\"idempotent_replay\":false}");
+        Equal("e9a1", queued.Id, "job id");
+        Equal("queued", queued.Status, "job status");
+        True(!WorkshopSite.IsFinished(queued), "queued is not finished");
+        WorkshopSite.Job failed = WorkshopSite.ParseJob("{\"job\":{\"id\":\"b\",\"status\":\"error\",\"error\":{\"code\":\"item_not_found\",\"message\":\"Item not found\"}}}");
+        Equal("Item not found", failed.Error, "error object message");
+        Equal("gone", WorkshopSite.ParseJob("{\"id\":\"c\",\"status\":\"error\",\"error\":\"gone\"}").Error, "bare job, string error");
+        Equal("The daily download limit for this IP address has been reached.",
+            WorkshopSite.ErrorMessage("{\"error\":{\"code\":\"daily_limit_reached\",\"message\":\"The daily download limit for this IP address has been reached.\"}}"),
+            "API error message");
+
+        static string MakeZip(string path, params string[] names)
+        {
+            using (var zip = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create))
+                foreach (string n in names)
+                {
+                    using var w = new StreamWriter(zip.CreateEntry(n).Open());
+                    w.Write(n);
+                }
+            return path;
+        }
+        string to = Path.Combine(root, "ws", "42");
+        // Files under "<id>/" land directly in the item folder, replacing what was there.
+        Directory.CreateDirectory(to); File.WriteAllText(Path.Combine(to, "stale.txt"), "old");
+        Equal(2, WorkshopSite.ExtractItem(MakeZip(Path.Combine(root, "a.zip"), "42/cursor.png", "42/sub/x.ini"), to, 42), "two files");
+        True(File.Exists(Path.Combine(to, "cursor.png")) && File.Exists(Path.Combine(to, "sub", "x.ini")), "id folder dropped");
+        True(!File.Exists(Path.Combine(to, "stale.txt")), "old copy replaced");
+        // A mod whose content is one folder keeps it.
+        WorkshopSite.ExtractItem(MakeZip(Path.Combine(root, "b.zip"), "Mods/a.dll", "Mods/b.txt"), to, 42);
+        True(File.Exists(Path.Combine(to, "Mods", "a.dll")), "non-id top folder kept");
+        // Nothing may land outside the item folder.
+        bool refused = false;
+        try { WorkshopSite.ExtractItem(MakeZip(Path.Combine(root, "c.zip"), "../evil.txt"), to, 42); }
+        catch (InvalidDataException) { refused = true; }
+        True(refused && !File.Exists(Path.Combine(root, "ws", "evil.txt")), "zip-slip entry refused");
+        True(File.Exists(Path.Combine(to, "Mods", "a.dll")), "refused ZIP leaves the old copy alone");
+        passed++;
     }
 
     private static void TestItemShop(string root)

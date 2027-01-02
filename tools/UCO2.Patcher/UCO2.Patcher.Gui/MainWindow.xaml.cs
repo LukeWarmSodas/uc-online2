@@ -949,6 +949,77 @@ public partial class MainWindow : Window
         finally { SetBusy(false); }
     }
 
+    // The Steam account name box is only for SteamCMD: hidden while the site is tried
+    // first, shown when the site is off or an item still needs SteamCMD.
+    private void ShowSteamCmdLogin(bool show)
+    {
+        Visibility v = show ? Visibility.Visible : Visibility.Collapsed;
+        SteamCmdUserPanel.Visibility = v;
+        SteamCmdHint.Visibility = v;
+    }
+
+    private void WorkshopSiteCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        // WPF raises Checked while building the window (the toggle starts on), before
+        // the controls after it exist; the XAML already starts the login hidden.
+        if (!IsLoaded) return;
+        ShowSteamCmdLogin(WorkshopSiteCheck.IsChecked != true);
+    }
+
+    // Returns the ids SteamCMD delivered (copied into uco_workshop).
+    private async Task<List<ulong>> DownloadWithSteamCmdAsync(uint appId, IReadOnlyList<ulong> ids, string account)
+    {
+        var got = new List<ulong>();
+        if (scan is null) return got;
+        string dir = SteamCmdDirectory;
+        string exe = WorkshopItems.SteamCmdExe(dir);
+        if (!File.Exists(exe))
+        {
+            if (!NativeDialog.Confirm(this, "Download SteamCMD?",
+                    $"{ids.Count} Workshop item(s) still need downloading. SteamCMD is Valve's command-line Steam client. Download it from Valve " +
+                    $"({WorkshopItems.SteamCmdZipUrl}, about 1 MB) into:\n{dir}\n\n" +
+                    "On its first run it updates itself (about 40 MB)."))
+                return got;
+            SetBusy(true, "Downloading SteamCMD from Valve...");
+            string zip = Path.Combine(Path.GetTempPath(), $"uco2-steamcmd-{Guid.NewGuid():N}.zip");
+            using (var http = new System.Net.Http.HttpClient())
+            await using (FileStream file = File.Create(zip))
+                await (await http.GetStreamAsync(WorkshopItems.SteamCmdZipUrl)).CopyToAsync(file);
+            WorkshopItems.ExtractSteamCmd(zip, dir);
+            File.Delete(zip);
+            Log($"SteamCMD installed in {dir}");
+        }
+
+        SetBusy(true, "Waiting for SteamCMD -- log in in its window...");
+        Log($"Running SteamCMD for {ids.Count} Workshop item(s) as {account}");
+        var start = new ProcessStartInfo(exe, WorkshopItems.SteamCmdArguments(account, appId, ids))
+        {
+            UseShellExecute = true,          // its own console window, for the password prompt
+            WorkingDirectory = dir
+        };
+        using (Process? process = Process.Start(start))
+            if (process is not null) await process.WaitForExitAsync();
+        // On its first run SteamCMD updates, relaunches itself and exits; wait
+        // for the relaunched copy too before looking for the files.
+        while (Process.GetProcessesByName("steamcmd").Any(IsOurSteamCmd))
+            await Task.Delay(1000);
+
+        foreach (ulong id in ids)
+        {
+            string from = WorkshopItems.DownloadedFolder(dir, appId, id);
+            if (!Directory.Exists(from))
+            {
+                Log($"Workshop {id}: not downloaded. {WorkshopItems.ExplainFailure(dir, appId, id)}");
+                continue;
+            }
+            string to = WorkshopItems.LocalFolder(scan.ConfigDirectory, workshopFolder, id);
+            int files = await Task.Run(() => WorkshopItems.CopyItem(from, to));
+            Log($"Workshop {id}: {files} file(s) copied from SteamCMD to {to}");
+            got.Add(id);
+        }
+        return got;
+    }
+
     private async void WorkshopDownload_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -958,58 +1029,43 @@ public partial class MainWindow : Window
                 throw new InvalidOperationException("Enter the game's real Steam AppId first.");
             IReadOnlyList<(ulong Id, string Name)> items = WorkshopItems.Parse(WorkshopItemsBox.Text);
             if (items.Count == 0) throw new InvalidOperationException("List at least one Workshop item id or link.");
-            string account = SteamCmdUserBox.Text.Trim();
-            if (!WorkshopItems.IsValidAccountName(account))
-                throw new InvalidOperationException("Enter your Steam account name (letters, digits and underscores; not your password).");
-
-            string dir = SteamCmdDirectory;
-            string exe = WorkshopItems.SteamCmdExe(dir);
             WorkshopDownloadButton.IsEnabled = false;
-            if (!File.Exists(exe))
-            {
-                if (!NativeDialog.Confirm(this, "Download SteamCMD?",
-                        $"SteamCMD is Valve's command-line Steam client. Download it from Valve " +
-                        $"({WorkshopItems.SteamCmdZipUrl}, about 1 MB) into:\n{dir}\n\n" +
-                        "On its first run it updates itself (about 40 MB)."))
-                    return;
-                SetBusy(true, "Downloading SteamCMD from Valve...");
-                string zip = Path.Combine(Path.GetTempPath(), $"uco2-steamcmd-{Guid.NewGuid():N}.zip");
-                using (var http = new System.Net.Http.HttpClient())
-                await using (FileStream file = File.Create(zip))
-                    await (await http.GetStreamAsync(WorkshopItems.SteamCmdZipUrl)).CopyToAsync(file);
-                WorkshopItems.ExtractSteamCmd(zip, dir);
-                File.Delete(zip);
-                Log($"SteamCMD installed in {dir}");
-            }
+            var ready = new HashSet<ulong>();
 
-            SetBusy(true, "Waiting for SteamCMD -- log in in its window...");
-            Log($"Running SteamCMD for {items.Count} Workshop item(s) as {account}");
-            var start = new ProcessStartInfo(exe, WorkshopItems.SteamCmdArguments(account, appId, items.Select(i => i.Id)))
+            // 1. SteamWorkshop.site: downloads on its own servers, so it also works for
+            //    games this account doesn't own.
+            if (WorkshopSiteCheck.IsChecked == true)
             {
-                UseShellExecute = true,          // its own console window, for the password prompt
-                WorkingDirectory = dir
-            };
-            using (Process? process = Process.Start(start))
-                if (process is not null) await process.WaitForExitAsync();
-            // On its first run SteamCMD updates, relaunches itself and exits; wait
-            // for the relaunched copy too before looking for the files.
-            while (Process.GetProcessesByName("steamcmd").Any(IsOurSteamCmd))
-                await Task.Delay(1000);
-
-            int copied = 0;
-            foreach ((ulong id, _) in items)
-            {
-                string from = WorkshopItems.DownloadedFolder(dir, appId, id);
-                if (!Directory.Exists(from))
+                using var site = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+                site.DefaultRequestHeaders.UserAgent.ParseAdd("UCO2.Patcher");
+                var progress = new Progress<string>(m => StatusText.Text = m);
+                foreach ((ulong id, _) in items)
                 {
-                    Log($"Workshop {id}: not downloaded. {WorkshopItems.ExplainFailure(dir, appId, id)}");
-                    continue;
+                    SetBusy(true, $"Workshop {id}: asking {WorkshopSite.Name}...");
+                    string to = WorkshopItems.LocalFolder(scan.ConfigDirectory, workshopFolder, id);
+                    string? failure = await WorkshopSite.DownloadAsync(site, id, to, progress);
+                    if (failure is null)
+                    {
+                        Log($"Workshop {id}: downloaded from {WorkshopSite.Name} to {to}");
+                        ready.Add(id);
+                    }
+                    else Log($"Workshop {id}: {WorkshopSite.Name} couldn't get it ({failure}).");
                 }
-                string to = WorkshopItems.LocalFolder(scan.ConfigDirectory, workshopFolder, id);
-                int files = await Task.Run(() => WorkshopItems.CopyItem(from, to));
-                Log($"Workshop {id}: {files} file(s) copied to {to}");
-                copied++;
+                SetBusy(false);
             }
+
+            // 2. SteamCMD for the rest, with the user's own login.
+            List<ulong> left = items.Select(i => i.Id).Where(id => !ready.Contains(id)).ToList();
+            string account = SteamCmdUserBox.Text.Trim();
+            if (left.Count > 0 && !WorkshopItems.IsValidAccountName(account))
+            {
+                ShowSteamCmdLogin(true);
+                Log($"Workshop: {left.Count} item(s) still missing. To try SteamCMD for them, enter your Steam account name (letters, digits and underscores; not your password) in the box that just appeared and download again.");
+            }
+            else if (left.Count > 0)
+                foreach (ulong id in await DownloadWithSteamCmdAsync(appId, left, account))
+                    ready.Add(id);
+            int copied = ready.Count;
             // Steam's details for each item (title, uploader, tags, preview). Steam won't
             // give them to the game under the spoofed AppId, so save them beside the
             // items for UCO2 to serve; fill blank names in the list too.

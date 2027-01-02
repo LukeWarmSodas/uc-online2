@@ -282,12 +282,18 @@ them an item still works, with a blank uploader, tags and preview. The title sho
 `[Workshop]` name, else the one in `<id>.ini`.
 
 **Getting the files.** The patcher's *Steam Workshop* panel takes the item ids (or
-Workshop links), and **Download with SteamCMD** fetches them with Valve's SteamCMD and
-copies them into place. SteamCMD opens in its own window, where you type your password
-and Steam Guard code; the patcher only takes your account name. Workshop files for a paid
-game sit in an encrypted depot, so they **only download for an account that owns the
-game**. Being subscribed is not enough, and SteamCMD's log says
-`Missing decryption key` when that's the problem.
+Workshop links), and **Download items** fetches them into place:
+
+1. **SteamWorkshop.site first** (the *Try SteamWorkshop.site first* toggle, on by default).
+   Its public API downloads the item on its own servers and hands back a ZIP, so it works
+   for games your account doesn't own, with no login (limit: 1,000 items per IP per day).
+   It's a third party, so the files don't come straight from Valve; switch the toggle off
+   to use only SteamCMD.
+2. **SteamCMD for anything left.** The Steam account name box appears only then. SteamCMD
+   opens in its own window, where you type your password and Steam Guard code; the patcher
+   only takes your account name. Workshop files for a paid game sit in an encrypted depot,
+   so SteamCMD **only downloads them for an account that owns the game**. Being subscribed
+   is not enough, and SteamCMD's log says `Missing decryption key` when that's the problem.
 
 To check what was picked up, look in `%TEMP%/uc_online2.log` for:
 
